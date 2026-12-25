@@ -16,7 +16,7 @@ import HistoryManager from '../database/HistoryManager.js';
 import TempVoiceManager from '../database/TempVoiceManager.js';
 import AntiSpam from '../handlers/antiSpam.js';
 import { setupErrorHandler } from '../handlers/errorHandler.js';
-import { loadCommands } from '../handlers/commandHandler.js';
+import { loadCommands, registerSlashCommands } from '../handlers/commandHandler.js';
 import { loadEvents } from '../handlers/eventHandler.js';
 import Logger from '../utils/logger.js';
 import PingSmoother from '../utils/pingSmoother.js';
@@ -31,8 +31,7 @@ class LyricFlowClient extends Client {
                 GatewayIntentBits.MessageContent,
             ],
             partials: [Partials.Channel, Partials.Message],
-            restTimeOffset: 0,
-            restRequestTimeout: 5000,
+            rest: { timeout: 15000, retries: 2 },
             makeCache: Options.cacheWithLimits({
                 MessageManager: 50,
                 PresenceManager: 0,
@@ -125,10 +124,17 @@ class LyricFlowClient extends Client {
 
         // ─── Load Handlers ──────────────────────────────────────
         await loadEvents(this);
-        await loadCommands(this);
+        const { slashCommands = [] } = (await loadCommands(this)) || {};
 
         // ─── Login ──────────────────────────────────────────────
+        Logger.info('Connecting to Discord Gateway...');
         await this.login(process.env.DISCORD_TOKEN);
+
+        // Register slash commands in background so REST latency/rate limits never block bot startup
+        if (slashCommands.length > 0 && process.env.DISCORD_TOKEN && process.env.CLIENT_ID) {
+            registerSlashCommands(slashCommands)
+                .catch((err) => Logger.error('Background slash command registration failed', err));
+        }
 
         // ─── Graceful Shutdown ──────────────────────────────────
         if (!this._shutdownHandlersRegistered) {

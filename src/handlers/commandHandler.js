@@ -101,31 +101,41 @@ export async function loadCommands(client) {
 
     Logger.success(`Loaded ${loaded} command(s)`);
 
-    // Register slash commands with Discord (skip if empty to avoid wiping existing commands)
-    if (slashCommands.length > 0 && process.env.DISCORD_TOKEN && process.env.CLIENT_ID) {
-        await registerSlashCommands(slashCommands);
-    } else {
+    if (!slashCommands.length || !process.env.DISCORD_TOKEN || !process.env.CLIENT_ID) {
         Logger.warn('Skipped slash command registration (empty command list or missing credentials).');
     }
+
+    return { loaded, slashCommands };
 }
 
 /**
  * Register slash commands globally via Discord REST API
  * @param {Array} commands - Array of slash command JSON data
  */
-async function registerSlashCommands(commands) {
-    const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
+export async function registerSlashCommands(commands) {
+    if (!Array.isArray(commands) || commands.length === 0) return;
+
+    const rest = new REST({ version: '10', timeout: 12000, retries: 1 }).setToken(process.env.DISCORD_TOKEN);
+    let timeoutId = null;
 
     try {
         Logger.info(`Registering ${commands.length} slash command(s)...`);
 
-        await rest.put(
-            Routes.applicationCommands(process.env.CLIENT_ID),
-            { body: commands }
-        );
+        await Promise.race([
+            rest.put(
+                Routes.applicationCommands(process.env.CLIENT_ID),
+                { body: commands }
+            ),
+            new Promise((_, reject) => {
+                timeoutId = setTimeout(() => reject(new Error('Slash command registration timed out after 15s')), 15000);
+                timeoutId.unref?.();
+            }),
+        ]);
 
         Logger.success(`Registered ${commands.length} slash command(s) globally`);
     } catch (err) {
         Logger.error('Failed to register slash commands', err);
+    } finally {
+        if (timeoutId) clearTimeout(timeoutId);
     }
 }

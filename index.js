@@ -6,6 +6,10 @@
  */
 
 import 'dotenv/config';
+import dns from 'node:dns';
+
+// Prefer IPv4 DNS results so Docker/VPS containers without IPv6 routing don't stall on Discord REST/Gateway
+dns.setDefaultResultOrder?.('ipv4first');
 
 import LyricFlowClient from './src/client/LyricFlowClient.js';
 import Logger from './src/utils/logger.js';
