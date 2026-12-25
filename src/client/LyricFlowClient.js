@@ -6,7 +6,7 @@
  * ═══════════════════════════════════════════════════════════════
  */
 
-import { Client, GatewayIntentBits, Collection, Partials, Options } from 'discord.js';
+import { Client, GatewayIntentBits, Collection, Partials, Options, RESTEvents } from 'discord.js';
 import MusicManager from '../music/MusicManager.js';
 import Database from '../database/Database.js';
 import PremiumManager from '../database/PremiumManager.js';
@@ -126,9 +126,62 @@ class LyricFlowClient extends Client {
         await loadEvents(this);
         const { slashCommands = [] } = (await loadCommands(this)) || {};
 
+        // Log any Discord REST rate limits (e.g. shared VPS IP 429s) instead of appearing frozen
+        if (!this._restListenersBound) {
+            this._restListenersBound = true;
+            this.rest.on(RESTEvents.RateLimited, (info) => {
+                Logger.warn(`[Discord REST RateLimit] Route: ${info.route} | Retry after: ${info.retryAfter}ms | Global: ${info.global}`);
+            });
+        }
+
+        // Pre-flight check on Discord Gateway endpoint so VPS network/IP blocks surface immediately
+        try {
+            const t0 = Date.now();
+            const gwRes = await fetch('https://discord.com/api/v10/gateway/bot', {
+                headers: { Authorization: `Bot ${process.env.DISCORD_TOKEN}` },
+                signal: AbortSignal.timeout(8000),
+            });
+            const ms = Date.now() - t0;
+            if (gwRes.status === 429) {
+                const retryAfter = gwRes.headers.get('retry-after') || 'unknown';
+                Logger.error(`[Discord Pre-Flight] HTTP 429 Rate Limited on this VPS IP! Retry-After: ${retryAfter}s (Cloudflare/Discord IP limit).`);
+            } else if (!gwRes.ok) {
+                const body = await gwRes.text().catch(() => '');
+                Logger.warn(`[Discord Pre-Flight] Gateway HTTP ${gwRes.status} (${ms}ms): ${body.slice(0, 180)}`);
+            } else {
+                const gwData = await gwRes.json().catch(() => ({}));
+                const remaining = gwData?.session_start_limit?.remaining;
+                Logger.info(`Discord API reachable (${ms}ms${remaining !== undefined ? `, sessions left: ${remaining}` : ''})`);
+            }
+        } catch (err) {
+            Logger.warn(`[Discord Pre-Flight] Network check warning: ${err?.cause?.code || err?.name || err?.message}`);
+        }
+
         // ─── Login ──────────────────────────────────────────────
         Logger.info('Connecting to Discord Gateway...');
-        await this.login(process.env.DISCORD_TOKEN);
+        const preReadyDebug = (msg) => {
+            if (/Preparing to connect|Identifying|Resuming|Session|Heartbeat|Waiting for Guilds|Error|Close/i.test(msg)) {
+                Logger.info(`[Gateway] ${msg}`);
+            }
+        };
+        this.on('debug', preReadyDebug);
+        const loginStallWarn = setTimeout(() => {
+            Logger.warn('[Gateway] Still waiting on Discord Gateway connection after 25s — check VPS firewall/outbound WSS or IP rate limits.');
+        }, 25000);
+        loginStallWarn.unref?.();
+
+        this.once('clientReady', () => {
+            clearTimeout(loginStallWarn);
+            this.off('debug', preReadyDebug);
+        });
+
+        try {
+            await this.login(process.env.DISCORD_TOKEN);
+        } catch (err) {
+            clearTimeout(loginStallWarn);
+            this.off('debug', preReadyDebug);
+            throw err;
+        }
 
         // Register slash commands in background so REST latency/rate limits never block bot startup
         if (slashCommands.length > 0 && process.env.DISCORD_TOKEN && process.env.CLIENT_ID) {

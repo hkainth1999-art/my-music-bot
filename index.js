@@ -7,9 +7,11 @@
 
 import 'dotenv/config';
 import dns from 'node:dns';
+import net from 'node:net';
 
-// Prefer IPv4 DNS results so Docker/VPS containers without IPv6 routing don't stall on Discord REST/Gateway
+// Force clean IPv4 resolution & disable Happy Eyeballs (prevents Node 20/24 Docker/VPS IPv6 hangs)
 dns.setDefaultResultOrder?.('ipv4first');
+net.setDefaultAutoSelectFamily?.(false);
 
 import LyricFlowClient from './src/client/LyricFlowClient.js';
 import Logger from './src/utils/logger.js';

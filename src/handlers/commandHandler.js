@@ -1,4 +1,4 @@
-import { REST, Routes, Collection } from 'discord.js';
+import { REST, Routes, Collection, RESTEvents } from 'discord.js';
 import { readdirSync, statSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
@@ -116,6 +116,9 @@ export async function registerSlashCommands(commands) {
     if (!Array.isArray(commands) || commands.length === 0) return;
 
     const rest = new REST({ version: '10', timeout: 12000, retries: 1 }).setToken(process.env.DISCORD_TOKEN);
+    rest.on(RESTEvents.RateLimited, (info) => {
+        Logger.warn(`[Slash Reg RateLimit] Retry after ${info.retryAfter}ms (Global: ${info.global})`);
+    });
     let timeoutId = null;
 
     try {
