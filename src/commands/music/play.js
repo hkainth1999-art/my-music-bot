@@ -160,9 +160,10 @@ async function handlePlay({ ctx, query, source = 'ytsearch', client, isSlash, me
 
         const playlistTitle = parsed.playlistInfo?.name || 'Playlist';
         const requesterName = member.user.displayName || member.user.username;
-        const isSpotify = /spotify\.com|spotify:/i.test(query) || source === 'spsearch';
-        const spotEmoji = isSpotify ? (Emoji.SPOTIFY || '🟢') : Emoji.MUSIC;
-        const embedColor = isSpotify ? Colors.SPOTIFY : Colors.PRIMARY;
+        const isApple = /music\.apple\.com|apple:/i.test(query) || source === 'amsearch' || firstTrack?.info?.sourceName === 'applemusic';
+        const isSpotify = /spotify\.com|spotify:/i.test(query) || source === 'spsearch' || firstTrack?.info?.sourceName === 'spotify';
+        const spotEmoji = isApple ? (Emoji.APPLE_MUSIC || Emoji.MUSIC) : (isSpotify ? (Emoji.SPOTIFY || '🟢') : Emoji.MUSIC);
+        const embedColor = isApple ? Colors.APPLE_MUSIC : (isSpotify ? Colors.SPOTIFY : Colors.PRIMARY);
 
         if (!isCurrentlyPlaying) {
             await queue.play();

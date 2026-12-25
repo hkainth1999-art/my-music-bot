@@ -79,7 +79,7 @@ export const Emoji = {
     // ─── Loop Modes ──────────────────────────────────────────
     LOOP_TRACK: e('player', 'loop_track', '<:autoplay:1506522935446212620>'),
     LOOP_QUEUE: e('player', 'loop_queue', '<:autoplay:1506522935446212620>'),
-    LOOP_OFF: e('player', 'loop_off', '<:offline_status:1515295966901702738>'),
+    LOOP_OFF: e('player', 'loop_off', '<a:offline_status:1586050205453656256>'),
 
     // ─── Custom Icons ────────────────────────────────────────
     MUSIC: e('custom', 'music_header', '<a:4778musicrecordspin:1515296552841773176>'),
@@ -94,7 +94,7 @@ export const Emoji = {
     PREMIUM: e('status', 'premium', '<a:blue_diamond:1515294849094647938>'),
     LOADING: e('status', 'loading', '<a:loading_icon:1515294938307498025>'),
     ONLINE: e('status', 'online', '<a:node_online:1515295075293466796>'),
-    OFFLINE: e('status', 'offline', '<:offline_status:1515295966901702738>'),
+    OFFLINE: e('status', 'offline', '<a:offline_status:1586050205453656256>'),
     IDLE: e('status', 'idle', '<:idle_status:1515295929635180595>'),
     DOT: e('status', 'dot', '<a:Dot:1531667706288541840>'),
     CHECK: e('status', 'success', '<a:spider_tick:1531289276065648692>'),
@@ -104,7 +104,7 @@ export const Emoji = {
 
     // ─── Music Sources ──────────────────────────────────────────
     SPOTIFY: e('sources', 'spotify', '<:lyf_spotify:1532731819630264340>'),
-    APPLE_MUSIC: e('sources', 'apple', '<:apple_music:1532732242424496128>'),
+    APPLE_MUSIC: e('sources', 'apple', '<a:apple_music:1586050203327398078>'),
     YOUTUBE: e('sources', 'youtube', '<:Youtube_logo:1532732173281661050>'),
     GAANA: e('sources', 'gaana', '<a:4778musicrecordspin:1515296552841773176>'),
     AUDIOMACK: e('sources', 'audiomack', '<:volume:1531657662742134836>'),

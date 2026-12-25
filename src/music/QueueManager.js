@@ -93,6 +93,18 @@ class QueueManager {
 
         /** @type {number|null} Optional override start position for reconnect recovery */
         this._resumePosition = null;
+
+        /** @type {NodeJS.Timeout|null} Timer for continuous natural end transition fade-out */
+        this._transitionFadeTimeout = null;
+
+        /** @type {number} Cancellation token for smooth volume ramps */
+        this._transitionToken = 0;
+
+        /** @type {string|null} Track identifier that already started a continuous end fade-out */
+        this._activeTransitionTrackId = null;
+
+        /** @type {boolean} True only when advancing naturally from a finished track (no skip) */
+        this._shouldFadeInNext = false;
     }
 
     /**
@@ -240,11 +252,22 @@ class QueueManager {
                 await this.player.play(this.current);
             }
 
+            const useContinuousFadeIn = Boolean(this._shouldFadeInNext && !this._isSkipping && !this.manuallyStopped);
+            this._shouldFadeInNext = false;
+            this._clearContinuousTransition();
+
             this.paused = false;
             this.manuallyStopped = false;
 
-            // Restore configured volume (in case a prior skip fade-out attenuated Shoukaku's volume)
-            await this.setVolume(this.volume, false).catch(() => {});
+            const targetVolume = this.volume ?? 80;
+            if (useContinuousFadeIn && targetVolume > 15 && startPosition === 0) {
+                const startSoftVol = Math.max(15, Math.round(targetVolume * 0.25));
+                await this._setRawPlayerVolume(startSoftVol).catch(() => {});
+                this._runVolumeRamp(startSoftVol, targetVolume, 1200, 5).catch(() => {});
+            } else {
+                // Skip / initial play / reconnect starts instantaneously at full configured volume
+                await this.setVolume(targetVolume, false).catch(() => {});
+            }
 
             // Reset prequeue tracking for new track if different
             const currentTrackId = this.current?.info?.identifier || this.current?.info?.uri || this.current?.info?.title;
@@ -254,6 +277,9 @@ class QueueManager {
 
             // Schedule smart autoplay pre-queue check (automatically add song 10s before ending)
             this._scheduleAutoplayPrequeue(startPosition);
+
+            // Schedule smooth continuous-playback transition (only triggers when not skipping)
+            this._scheduleContinuousTransition(startPosition);
 
             // Pre-buffer next track for gapless smooth transitions
             this._preloadNextTrack();
@@ -268,12 +294,13 @@ class QueueManager {
     }
 
     /**
-     * Skip to the next track
+     * Skip to the next track immediately (zero transition/fade delay)
      */
     async skip() {
         this._clearAutoplayPrequeueTimeout();
+        this._clearContinuousTransition();
+        this._shouldFadeInNext = false;
         this._autoplayPrequeuedForId = null;
-        await this._applyAppleMusicFadeOut(300).catch(() => {});
         await this.deleteNowPlayingMessage();
         this._isSkipping = true;
 
@@ -322,6 +349,8 @@ class QueueManager {
         if (!this.previous) return false;
 
         this._clearAutoplayPrequeueTimeout();
+        this._clearContinuousTransition();
+        this._shouldFadeInNext = false;
         this._autoplayPrequeuedForId = null;
         await this.deleteNowPlayingMessage();
         this._isSkipping = true;
@@ -374,6 +403,8 @@ class QueueManager {
     async pause() {
         this.paused = true;
         this._clearAutoplayPrequeueTimeout();
+        this._clearContinuousTransition();
+        await this._setRawPlayerVolume(this.volume ?? 80).catch(() => {});
         if (this.player?.shoukaku && typeof this.player.shoukaku.setPaused === 'function') {
             await safeCall(() => this.player.shoukaku.setPaused(true));
         } else if (typeof this.player?.setPaused === 'function') {
@@ -389,6 +420,7 @@ class QueueManager {
      */
     async resume() {
         this.paused = false;
+        await this._setRawPlayerVolume(this.volume ?? 80).catch(() => {});
         if (this.player?.shoukaku && typeof this.player.shoukaku.setPaused === 'function') {
             await safeCall(() => this.player.shoukaku.setPaused(false));
         } else if (typeof this.player?.setPaused === 'function') {
@@ -397,6 +429,7 @@ class QueueManager {
             await safeCall(() => this.player.pause(false));
         }
         this._scheduleAutoplayPrequeue(this.lastPosition);
+        this._scheduleContinuousTransition(this.lastPosition);
         await this.updateNowPlayingPanel();
     }
 
@@ -406,6 +439,8 @@ class QueueManager {
     async stop() {
         this.manuallyStopped = true;
         this._clearAutoplayPrequeueTimeout();
+        this._clearContinuousTransition();
+        this._shouldFadeInNext = false;
         this._autoplayPrequeuedForId = null;
         this._isPrequeueingAutoplay = false;
         this.tracks = [];
@@ -433,6 +468,8 @@ class QueueManager {
     async seek(position) {
         const clampedPos = Math.max(0, Number(position) || 0);
         this.lastPosition = clampedPos;
+        this._clearContinuousTransition();
+        await this._setRawPlayerVolume(this.volume ?? 80).catch(() => {});
         if (this.player?.shoukaku && typeof this.player.shoukaku.seekTo === 'function') {
             await safeCall(() => this.player.shoukaku.seekTo(clampedPos));
         } else if (typeof this.player?.seekTo === 'function') {
@@ -441,37 +478,99 @@ class QueueManager {
             await safeCall(() => this.player.seek(clampedPos));
         }
         this._scheduleAutoplayPrequeue(clampedPos);
+        this._scheduleContinuousTransition(clampedPos);
     }
 
-    /**
-     * Non-destructive smooth fade-out before switching tracks (preserves this.volume)
-     */
-    async _applyAppleMusicFadeOut(durationMs = 300) {
-        const target = this.player?.shoukaku || this.player;
-        if (!target || !this.current || typeof target.setVolume !== 'function') return;
-        const currentVol = this.volume ?? 80;
-        if (currentVol <= 5) return;
-        const steps = 3;
-        const stepDelay = Math.floor(durationMs / steps);
-        const volDecrement = currentVol / (steps + 1);
-        const isShoukakuRaw = Boolean(this.player?.shoukaku && target === this.player.shoukaku);
+    async _setRawPlayerVolume(volPercent) {
+        const clamped = Math.max(0, Math.min(150, Number(volPercent) || 0));
+        if (this.player?.shoukaku && typeof this.player.shoukaku.setVolume === 'function') {
+            await safeCall(() => this.player.shoukaku.setVolume(clamped / 100));
+        } else if (typeof this.player?.setGlobalVolume === 'function') {
+            await safeCall(() => this.player.setGlobalVolume(clamped));
+        } else if (typeof this.player?.setVolume === 'function') {
+            await safeCall(() => this.player.setVolume(clamped));
+        }
+    }
+
+    _clearContinuousTransition() {
+        this._transitionToken++;
+        if (this._transitionFadeTimeout) {
+            clearTimeout(this._transitionFadeTimeout);
+            this._transitionFadeTimeout = null;
+        }
+        this._activeTransitionTrackId = null;
+    }
+
+    async _runVolumeRamp(fromVol, toVol, durationMs, steps = 6) {
+        const token = ++this._transitionToken;
+        if (!this.player || steps <= 0 || durationMs <= 0) return false;
+        const stepDelay = Math.max(40, Math.floor(durationMs / steps));
+        const delta = toVol - fromVol;
 
         for (let i = 1; i <= steps; i++) {
-            const nextVol = Math.max(5, Math.round(currentVol - (volDecrement * i)));
-            await safeCall(() => target.setVolume(isShoukakuRaw ? nextVol / 100 : nextVol));
             await new Promise((r) => setTimeout(r, stepDelay));
+            if (this._isDestroyed || this._isSkipping || this.manuallyStopped || this.paused || this._transitionToken !== token) {
+                return false;
+            }
+            const nextVol = Math.round(fromVol + (delta * i) / steps);
+            await this._setRawPlayerVolume(nextVol);
         }
+        return true;
+    }
+
+    _scheduleContinuousTransition(forcedPosition = null) {
+        if (this._transitionFadeTimeout) {
+            clearTimeout(this._transitionFadeTimeout);
+            this._transitionFadeTimeout = null;
+        }
+
+        if (this._isDestroyed || this._isSkipping || this.manuallyStopped || !this.current || this.paused) return;
+        if (this.loop === LoopMode.TRACK) return;
+
+        const hasNextTrack = this.tracks.length > 0 || (this.autoplay && this.loop === LoopMode.OFF);
+        if (!hasNextTrack) return;
+
+        const duration = this.current.info?.length || 0;
+        if (this.current.info?.isStream || duration <= 12000) return;
+
+        const trackId = this.current.info?.identifier || this.current.info?.uri || this.current.info?.title;
+        if (this._activeTransitionTrackId === trackId) return;
+
+        const currentPos = forcedPosition ?? (this.player?.position ?? this.player?.shoukaku?.position ?? this.lastPosition ?? 0);
+        const remaining = duration - currentPos;
+        const fadeLeadMs = 2200;
+
+        if (remaining <= fadeLeadMs && remaining > 400) {
+            this._triggerContinuousFadeOut();
+        } else if (remaining > fadeLeadMs) {
+            this._transitionFadeTimeout = setTimeout(() => {
+                this._transitionFadeTimeout = null;
+                this._triggerContinuousFadeOut();
+            }, remaining - fadeLeadMs);
+            this._transitionFadeTimeout.unref?.();
+        }
+    }
+
+    async _triggerContinuousFadeOut() {
+        if (this._isDestroyed || this._isSkipping || this.manuallyStopped || this.paused || !this.current) return;
+        if (this.loop === LoopMode.TRACK) return;
+        const hasNextTrack = this.tracks.length > 0 || (this.autoplay && this.loop === LoopMode.OFF);
+        if (!hasNextTrack) return;
+
+        const trackId = this.current.info?.identifier || this.current.info?.uri || this.current.info?.title;
+        if (this._activeTransitionTrackId === trackId) return;
+        this._activeTransitionTrackId = trackId;
+
+        const currentVol = this.volume ?? 80;
+        if (currentVol <= 15) return;
+        const targetFloor = Math.max(10, Math.round(currentVol * 0.15));
+        await this._runVolumeRamp(currentVol, targetFloor, 1600, 6);
     }
 
     async setVolume(vol, updatePanel = true) {
+        this._transitionToken++;
         this.volume = Math.max(0, Math.min(150, vol));
-        if (this.player?.shoukaku && typeof this.player.shoukaku.setVolume === 'function') {
-            await safeCall(() => this.player.shoukaku.setVolume(this.volume / 100));
-        } else if (typeof this.player?.setGlobalVolume === 'function') {
-            await safeCall(() => this.player.setGlobalVolume(this.volume));
-        } else if (typeof this.player?.setVolume === 'function') {
-            await safeCall(() => this.player.setVolume(this.volume));
-        }
+        await this._setRawPlayerVolume(this.volume);
         if (updatePanel) {
             await this.updateNowPlayingPanel();
         }
@@ -576,8 +675,9 @@ class QueueManager {
 
             this.current = null;
 
-            // If there are more tracks, play next
+            // If there are more tracks, play next (with continuous transition fade-in if finished naturally)
             if (this.tracks.length > 0) {
+                this._shouldFadeInNext = reason === 'finished';
                 return await this.play();
             }
 
@@ -587,6 +687,7 @@ class QueueManager {
                 if (autoTrack) {
                     autoTrack.isAutoplay = true;
                     this.add(autoTrack);
+                    this._shouldFadeInNext = reason === 'finished';
                     return await this.play();
                 }
             }
@@ -731,6 +832,9 @@ class QueueManager {
         if (this._autoplayPrequeuedForId === trackId) return;
 
         const remaining = duration - this.lastPosition;
+        if (remaining <= 2400 && remaining > 400) {
+            this._triggerContinuousFadeOut();
+        }
         if (remaining <= 10500 && remaining > 0) {
             this._triggerAutoplayPrequeue();
         }
@@ -1283,6 +1387,8 @@ class QueueManager {
     destroy() {
         this._isDestroyed = true;
         this._clearAutoplayPrequeueTimeout();
+        this._clearContinuousTransition();
+        this._shouldFadeInNext = false;
         this._clearIdleTimeout();
         this.deleteNowPlayingMessage().catch(() => {});
         this.tracks = [];

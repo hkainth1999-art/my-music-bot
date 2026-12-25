@@ -63,7 +63,7 @@
     "premium": "<a:blue_diamond:1515294849094647938>",
     "loading": "<a:loading_icon:1515294938307498025>",
     "online": "<a:node_online:1515295075293466796>",
-    "offline": "<:offline_status:1515295966901702738>",
+    "offline": "<a:offline_status:1586050205453656256>",
     "idle": "<:idle_status:1515295929635180595>",
     "dot": "<a:Dot:1531667706288541840>",
     "refresh": "<:refresh:1531652728391208970>"
@@ -123,7 +123,7 @@
   },
   "sources": {
     "spotify": "<:lyf_spotify:1532731819630264340>",
-    "apple": "<:apple_music:1532732242424496128>",
+    "apple": "<a:apple_music:1586050203327398078>",
     "youtube": "<:Youtube_logo:1532732173281661050>",
     "search": "<a:G_Search:1532732700077592716>",
     "gaana": "<a:4778musicrecordspin:1515296552841773176>",

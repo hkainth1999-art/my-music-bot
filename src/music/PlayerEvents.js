@@ -245,9 +245,12 @@ export function setupPlayerEvents(player, queue, client) {
                 queue.nowPlayingMessage = msg;
             }
 
-            // Schedule smart autoplay pre-queue check (automatically add song 10s before ending)
+            // Schedule smart autoplay pre-queue check & continuous natural transition
             if (typeof queue._scheduleAutoplayPrequeue === 'function') {
                 queue._scheduleAutoplayPrequeue(queue.lastPosition || 0);
+            }
+            if (typeof queue._scheduleContinuousTransition === 'function') {
+                queue._scheduleContinuousTransition(queue.lastPosition || 0);
             }
 
         } catch (err) {

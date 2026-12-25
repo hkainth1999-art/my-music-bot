@@ -33,7 +33,7 @@ export function buildFilterMenu(activeFilter = null) {
     container.addTextDisplayComponents(
         new TextDisplayBuilder()
             .setContent(
-                `${Emoji.SPARKLE} **Clarity** — Crisp studio vocal & harmonic clarity\n` +
+                `${Emoji.APPLE_MUSIC} **Apple Music Clarity** — Crisp studio vocal & harmonic clarity\n` +
                 `${Emoji.SPARKLE} **High Fidelity (Hi-Fi)** — Crystal clear high-definition audio\n` +
                 `${Emoji.BASSBOOST} **Bass Boost** — Enhanced low frequencies & deep bass\n` +
                 `${Emoji.NIGHTCORE} **Nightcore** — Sped up with higher pitch\n` +

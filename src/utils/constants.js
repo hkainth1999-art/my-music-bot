@@ -55,7 +55,7 @@ export const Defaults = {
 export const FilterPresets = {
     clarity: {
         name: 'Apple Music Clarity',
-        emoji: '🍎',
+        emoji: Emoji.APPLE_MUSIC,
         filters: {
             equalizer: [
                 { band: 0, gain: -0.15 },
