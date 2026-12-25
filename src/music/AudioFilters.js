@@ -1,5 +1,18 @@
 import { FilterPresets } from '../utils/constants.js';
 
+const CLEAR_FILTER_PAYLOAD = {
+    volume: 1.0,
+    equalizer: [],
+    karaoke: null,
+    timescale: null,
+    tremolo: null,
+    vibrato: null,
+    rotation: null,
+    distortion: null,
+    channelMix: null,
+    lowPass: null,
+};
+
 class AudioFilters {
     /**
      * Get a filter preset by name
@@ -7,14 +20,15 @@ class AudioFilters {
      * @returns {object|null} Filter preset or null
      */
     static getPreset(name) {
+        if (typeof name !== 'string' || !name.trim()) return null;
         return FilterPresets[name.toLowerCase()] || null;
     }
 
     /**
-     * Apply a filter to a Shoukaku player
-     * @param {Player} player - Shoukaku player instance
+     * Apply a filter to a Shoukaku player (non-stacking: resets prior filters first)
+     * @param {Player} player - Shoukaku/Kazagumo player instance
      * @param {string} filterName - Name of the filter preset
-     * @returns {boolean} Whether the filter was applied
+     * @returns {Promise<boolean>} Whether the filter was applied
      */
     static async apply(player, filterName) {
         const preset = this.getPreset(filterName);
@@ -22,8 +36,12 @@ class AudioFilters {
 
         const target = player?.shoukaku || player;
         if (target && typeof target.setFilters === 'function') {
-            await target.setFilters(preset.filters).catch(() => {});
-            return true;
+            try {
+                await target.setFilters({ ...CLEAR_FILTER_PAYLOAD, ...preset.filters });
+                return true;
+            } catch {
+                return false;
+            }
         }
         return false;
     }
@@ -34,9 +52,20 @@ class AudioFilters {
      */
     static async reset(player) {
         const target = player?.shoukaku || player;
-        if (target && typeof target.setFilters === 'function') {
-            await target.setFilters({}).catch(() => {});
+        if (!target) return false;
+        try {
+            if (typeof target.clearFilters === 'function') {
+                await target.clearFilters();
+                return true;
+            }
+            if (typeof target.setFilters === 'function') {
+                await target.setFilters({ ...CLEAR_FILTER_PAYLOAD });
+                return true;
+            }
+        } catch {
+            return false;
         }
+        return false;
     }
 
     /**

@@ -26,7 +26,7 @@ class YouTubeResolver {
         }
 
         // 2. Video
-        const videoMatch = url.match(/(?:watch\?.*?v=|youtu\.be\/|embed\/|shorts\/)([a-zA-Z0-9_-]{11})/i);
+        const videoMatch = url.match(/(?:[?&]v=|youtu\.be\/|embed\/|shorts\/|live\/)([a-zA-Z0-9_-]{11})/i);
         if (videoMatch) {
             return { type: 'video', id: videoMatch[1] };
         }
@@ -62,7 +62,7 @@ class YouTubeResolver {
         if (parsed.type === 'video') {
             try {
                 const oembedUrl = `https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${parsed.id}&format=json`;
-                const res = await fetch(oembedUrl);
+                const res = await fetch(oembedUrl, { signal: AbortSignal.timeout(5000) });
                 if (res.ok) {
                     const data = await res.json();
                     const rawTitle = data.title || 'Unknown Title';
@@ -106,7 +106,8 @@ class YouTubeResolver {
                     headers: {
                         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
                         'Accept-Language': 'en-US,en;q=0.9'
-                    }
+                    },
+                    signal: AbortSignal.timeout(7000),
                 });
 
                 if (res.ok) {
@@ -128,7 +129,7 @@ class YouTubeResolver {
                             if (Array.isArray(itemContents)) {
                                 for (const item of itemContents) {
                                     // Modern lockupViewModel
-                                    if (item.lockupViewModel) {
+                                    if (item.lockupViewModel?.contentId) {
                                         const model = item.lockupViewModel;
                                         const videoId = model.contentId;
                                         const rawTitle = model.metadata?.lockupMetadataViewModel?.title?.content || 'YouTube Track';

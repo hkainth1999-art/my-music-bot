@@ -24,7 +24,9 @@ import { Emoji } from '../utils/constants.js';
 export function buildMentionPanel({ member, guild, client, prefix, isPremium }) {
     const container = new ContainerBuilder();
 
-    const inviteUrl = `https://discord.com/api/oauth2/authorize?client_id=${client.user.id}&permissions=8&scope=bot%20applications.commands`;
+    const botId = client?.user?.id || '0';
+    const botName = client?.user?.username || 'LyricFlow';
+    const inviteUrl = `https://discord.com/api/oauth2/authorize?client_id=${botId}&permissions=8&scope=bot%20applications.commands`;
     const supportUrl = process.env.SUPPORT_URL || 'https://discord.gg/support';
     const websiteUrl = process.env.WEBSITE_URL || 'https://lyricflow.app';
 
@@ -32,13 +34,14 @@ export function buildMentionPanel({ member, guild, client, prefix, isPremium }) 
         ? `${Emoji.SUCCESS || '✨'} **Active**`
         : `${Emoji.OFFLINE || '❌'} **Inactive**`;
 
-    const botAvatarUrl = client.user.displayAvatarURL({ extension: 'png', size: 256 });
+    const botAvatarUrl = client?.user?.displayAvatarURL?.({ extension: 'png', size: 256 })
+        || 'https://cdn.discordapp.com/embed/avatars/0.png';
 
     // Section with Header + About Me and Bot Avatar Thumbnail Accessory
     const headerSection = new SectionBuilder()
         .addTextDisplayComponents(
             new TextDisplayBuilder().setContent(
-                `## Hey <@${member.id}>, I'm **${client.user.username}** ${Emoji.LOGO || '🎶'}\n\n` +
+                `## Hey <@${member?.id || '0'}>, I'm **${botName}** ${Emoji.LOGO || '🎶'}\n\n` +
                 `### __About Me__\n` +
                 `| Next-Gen High-Quality Music Bot with Audio Filters, Spotify Support, Canvas Cards & 24/7 Playback.`
             )
@@ -57,7 +60,7 @@ export function buildMentionPanel({ member, guild, client, prefix, isPremium }) 
         new TextDisplayBuilder().setContent(
             `### __Server Info__\n` +
             `» **My Prefix for this server is:** \`${prefix}\`\n` +
-            `» **Server Id:** \`${guild.id}\`\n` +
+            `» **Server Id:** \`${guild?.id || 'Unknown'}\`\n` +
             `» **Premium Status:** ${premiumText}\n` +
             `» **Type** \`${prefix}help\` **or** \`/help\` **To Get The Command List.**`
         )

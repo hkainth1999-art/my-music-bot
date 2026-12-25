@@ -21,8 +21,9 @@ export default {
         if (!queue?.current) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} Nothing is playing.`, Colors.ERROR), flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral });
 
         const skippedTitle = truncate(queue.current.info?.title, 40);
+        await interaction.deferReply().catch(() => {});
         await queue.skip();
-        await interaction.reply(v2Reply(`${Emoji.SKIP} Skipped: **${skippedTitle}**`));
+        await interaction.editReply(v2Reply(`${Emoji.SKIP} Skipped: **${skippedTitle}**`));
     },
 
     async prefixExecute(message, args, client) {

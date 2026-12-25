@@ -3,15 +3,17 @@ import Logger from '../utils/logger.js';
 class ErrorHandler {
     constructor(client) {
         this.client = client;
-        /** @type {Set<string>} Cache of processed command/interaction IDs to prevent duplicate execution */
-        this.executedIds = new Set();
+        /** @type {Map<string, number>} Cache of processed command/interaction IDs with timestamps */
+        this.executedIds = new Map();
 
-        // Automatically purge executed IDs cache every 60 seconds
-        setInterval(() => {
-            if (this.executedIds.size > 1000) {
-                this.executedIds.clear();
+        // Automatically purge expired IDs older than 60 seconds
+        this._cleanupInterval = setInterval(() => {
+            const cutoff = Date.now() - 60000;
+            for (const [id, ts] of this.executedIds.entries()) {
+                if (ts < cutoff) this.executedIds.delete(id);
             }
         }, 60000);
+        this._cleanupInterval.unref?.();
 
         this._setupGlobalMonitors();
     }
@@ -26,7 +28,7 @@ class ErrorHandler {
         if (this.executedIds.has(id)) {
             return true;
         }
-        this.executedIds.add(id);
+        this.executedIds.set(id, Date.now());
         return false;
     }
 
@@ -34,26 +36,41 @@ class ErrorHandler {
      * Set up global process and Discord client error listeners
      */
     _setupGlobalMonitors() {
-        // Process Uncaught Exceptions
-        process.on('uncaughtException', (error) => {
-            this._handleError('UncaughtException', error);
-        });
-
-        // Process Unhandled Rejections
-        process.on('unhandledRejection', (reason) => {
-            this._handleError('UnhandledRejection', reason);
-        });
+        if (!this._processListenersBound) {
+            this._processListenersBound = true;
+            this._onUncaughtException = (error) => {
+                this._handleError('UncaughtException', error);
+            };
+            this._onUnhandledRejection = (reason) => {
+                this._handleError('UnhandledRejection', reason);
+            };
+            process.on('uncaughtException', this._onUncaughtException);
+            process.on('unhandledRejection', this._onUnhandledRejection);
+        }
 
         // Discord Client Errors
-        if (this.client) {
+        if (this.client && !this._clientListenersBound) {
+            this._clientListenersBound = true;
             this.client.on('error', (error) => {
                 this._handleError('DiscordClientError', error);
+            });
+
+            this.client.on('shardError', (error, shardId) => {
+                this._handleError(`ShardError#${shardId}`, error);
             });
 
             this.client.on('warn', (warning) => {
                 Logger.warn(`[Client Warning] ${warning}`);
             });
         }
+    }
+
+    destroy() {
+        if (this._cleanupInterval) {
+            clearInterval(this._cleanupInterval);
+            this._cleanupInterval = null;
+        }
+        this.executedIds.clear();
     }
 
     /**

@@ -33,12 +33,12 @@ export default {
             ));
         }
 
-        // Clean args by removing redundant 'set' keywords
-        const cleanArgs = args.filter(a => a.toLowerCase() !== 'set');
+        // Strip optional leading 'set' keyword only
+        const cleanArgs = args[0]?.toLowerCase() === 'set' ? args.slice(1) : args;
         const subcommand = cleanArgs[0]?.toLowerCase();
 
         if (!subcommand || subcommand === 'panel' || subcommand === 'show') {
-            const panel = buildBotProfilePanel({
+            const panel = await buildBotProfilePanel({
                 guild: message.guild,
                 client,
                 isPremium: isGuildPremium,
@@ -80,9 +80,14 @@ export default {
 
                 if (subcommand === 'reset') {
                     const target = cleanArgs[1]?.toLowerCase() || 'all';
-                    if (target === 'avatar' || target === 'all') await updateBotGuildProfile(client, guildId, { avatarUrl: null });
-                    if (target === 'banner' || target === 'all') await updateBotGuildProfile(client, guildId, { bannerUrl: null });
-                    if (target === 'bio' || target === 'all') await updateBotGuildProfile(client, guildId, { bio: null });
+                    if (!['all', 'avatar', 'banner', 'bio'].includes(target)) {
+                        return sendResult(v2Reply(`${Emoji.CROSS} Invalid reset target \`${target}\`. Use \`all\`, \`avatar\`, \`banner\`, or \`bio\`.`, Colors.ERROR));
+                    }
+                    const resetPayload = {};
+                    if (target === 'avatar' || target === 'all') resetPayload.avatarUrl = null;
+                    if (target === 'banner' || target === 'all') resetPayload.bannerUrl = null;
+                    if (target === 'bio' || target === 'all') resetPayload.bio = null;
+                    await updateBotGuildProfile(client, guildId, resetPayload);
                     return sendResult(v2Reply(`${Emoji.CHECK} Reset **${target}** for bot server profile.`, Colors.SUCCESS));
                 }
 
@@ -122,11 +127,11 @@ export default {
                 if (i.user.id !== authorId) {
                     return i.reply({
                         ...v2Reply(`${Emoji.CROSS} Only the bot owner who invoked this command can click this button!`, Colors.ERROR),
-                        ephemeral: true
-                    });
+                        flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral
+                    }).catch(() => {});
                 }
 
-                await i.deferUpdate();
+                await i.deferUpdate().catch(() => {});
                 collector.stop('owner_confirmed');
                 await performUpdate(warnMsg);
             });

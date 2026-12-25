@@ -1,7 +1,7 @@
 import { createCanvas, loadImage } from 'canvas';
 
-export const FONT_FAMILY = '"Segoe UI", Arial, sans-serif';
-export const FONT_MONO = '"Consolas", "Courier New", monospace';
+export const FONT_FAMILY = '"Segoe UI", "DejaVu Sans", "Liberation Sans", "Noto Sans", Arial, sans-serif';
+export const FONT_MONO = '"Consolas", "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace';
 
 /**
  * Photorealistic Studio Obsidian / Slate Neomorphic Color Tokens
@@ -181,8 +181,15 @@ export function normalizeImageUrl(url, preferredSize = 512) {
     if (!url || typeof url !== 'string') return null;
     try {
         const parsed = new URL(url);
-        if (parsed.hostname.includes('discordapp.com') || parsed.hostname.includes('discord.com')) {
+        if (
+            parsed.hostname.includes('discordapp.com') ||
+            parsed.hostname.includes('discordapp.net') ||
+            parsed.hostname.includes('discord.com')
+        ) {
             parsed.pathname = parsed.pathname.replace(/\.(webp|gif)$/i, '.png');
+            if (parsed.searchParams.get('format')?.toLowerCase() === 'webp') {
+                parsed.searchParams.set('format', 'png');
+            }
             if (!parsed.searchParams.has('size')) {
                 parsed.searchParams.set('size', String(preferredSize));
             }
@@ -912,7 +919,7 @@ export function drawLiquidGlassProgressBar(ctx, x, y, w, h, progressRatio, opts 
 
     drawNeoInset(ctx, x, y, w, h, r);
 
-    const fillW = Math.max(h + 2, w * clamped);
+    const fillW = clamped > 0 ? Math.max(h + 2, w * clamped) : 0;
     const clampedFillW = Math.min(w - 2, fillW);
 
     if (clampedFillW > 0) {
@@ -1432,7 +1439,7 @@ export function wrapTextLines(ctx, text, maxWidth, maxLines = 3) {
         } else {
             if (current) lines.push(current);
             current = word;
-            if (lines.length === maxLines - 1) break;
+            if (lines.length >= maxLines) break;
         }
     }
     if (current && lines.length < maxLines) {

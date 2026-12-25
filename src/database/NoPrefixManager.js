@@ -63,6 +63,14 @@ class NoPrefixManager {
     }
 
     /**
+     * Clear cached no-prefix entry for a target
+     * @param {string} targetId
+     */
+    clearCache(targetId) {
+        if (targetId) this.cache.delete(targetId);
+    }
+
+    /**
      * Synchronously check if a guild or user has No-Prefix status
      * @param {string} [guildId] - Guild ID
      * @param {string} [userId] - User ID
@@ -87,7 +95,7 @@ class NoPrefixManager {
                 target_id: doc.targetId,
                 type: doc.type,
                 added_by: doc.addedBy,
-                added_at: Math.floor(doc.addedAt.getTime() / 1000),
+                added_at: doc.addedAt ? Math.floor(new Date(doc.addedAt).getTime() / 1000) : null,
             };
         } catch (err) {
             Logger.error(`Failed to get No-Prefix record for ${targetId}: ${err.message}`);
@@ -106,7 +114,7 @@ class NoPrefixManager {
                 target_id: doc.targetId,
                 type: doc.type,
                 added_by: doc.addedBy,
-                added_at: Math.floor(doc.addedAt.getTime() / 1000),
+                added_at: doc.addedAt ? Math.floor(new Date(doc.addedAt).getTime() / 1000) : null,
             }));
         } catch (err) {
             Logger.error(`Failed to fetch all No-Prefix records: ${err.message}`);
@@ -126,7 +134,7 @@ class NoPrefixManager {
                 target_id: doc.targetId,
                 type: doc.type,
                 added_by: doc.addedBy,
-                added_at: Math.floor(doc.addedAt.getTime() / 1000),
+                added_at: doc.addedAt ? Math.floor(new Date(doc.addedAt).getTime() / 1000) : null,
             }));
         } catch (err) {
             Logger.error(`Failed to fetch No-Prefix records by type ${type}: ${err.message}`);

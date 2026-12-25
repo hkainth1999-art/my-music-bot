@@ -1,7 +1,7 @@
-import { SlashCommandBuilder } from 'discord.js';
+import { SlashCommandBuilder, ChannelType, PermissionsBitField } from 'discord.js';
 import { checkSameChannel, checkRestrictedSong } from '../../utils/validators.js';
 import { formatDuration, truncate, parseLavalinkResult, isRealPlaylistOrAlbum } from '../../utils/formatters.js';
-import { Emoji, Colors } from '../../utils/constants.js';
+import { Emoji, Colors, Defaults } from '../../utils/constants.js';
 import { v2Reply, v2ReplyCtx } from '../../utils/v2Reply.js';
 import Logger from '../../utils/logger.js';
 
@@ -33,7 +33,8 @@ export default {
 
     async prefixExecute(message, args, client) {
         if (!args.length) {
-            return message.reply(v2Reply(`${Emoji.CROSS} Please provide a Spotify track name or link. Usage: \`-spplay <query>\``, Colors.ERROR));
+            const prefix = client.guildSettings?.getPrefix(message.guild.id) || '-';
+            return message.reply(v2Reply(`${Emoji.CROSS} Please provide a Spotify track name or link. Usage: \`${prefix}spplay <query>\``, Colors.ERROR));
         }
         const query = args.join(' ');
         await handleSpotifyPlay({
@@ -56,34 +57,34 @@ async function handleSpotifyPlay({ ctx, query, client, isSlash, member, guild })
         return v2ReplyCtx(ctx, isSlash, restriction.message, Colors.ERROR, true);
     }
 
-    // 1. Voice Channel Check
+    // 1. Voice Channel & Same-Channel Check
     const voiceCheck = checkSameChannel(member, guild);
     if (!voiceCheck.valid) {
-        if (!member.voice?.channel) {
-            return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} You must be in a voice channel to play music!`, Colors.ERROR, true);
-        }
+        return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} ${voiceCheck.message}`, Colors.ERROR, true);
     }
 
-    // 2. Check if bot is already in another VC
-    const existingQueue = client.music.getQueue(guildId);
-    if (existingQueue) {
-        const sameCheck = checkSameChannel(member, guild);
-        if (!sameCheck.valid) {
-            return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} ${sameCheck.message}`, Colors.ERROR, true);
-        }
+    // 2. Bot VC Permission Check
+    const targetVc = voiceCheck.channel;
+    const botPerms = targetVc.permissionsFor(guild.members.me);
+    if (!botPerms?.has([PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.Connect, PermissionsBitField.Flags.Speak])) {
+        return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} I need **View Channel**, **Connect**, and **Speak** permissions in <#${targetVc.id}>.`, Colors.ERROR, true);
+    }
+    if (targetVc.full && !botPerms.has(PermissionsBitField.Flags.MoveMembers) && guild.members.me?.voice?.channelId !== targetVc.id) {
+        return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} <#${targetVc.id}> is full.`, Colors.ERROR, true);
     }
 
-    let searchMsg;
+    let searchMsg = null;
     if (isSlash) {
-        await ctx.reply(v2Reply(`${Emoji.LOADING} Fetching from Spotify: **${truncate(query, 50)}**...`));
+        const deferred = await ctx.deferReply().then(() => true).catch(() => false);
+        if (!deferred) return;
     } else {
-        searchMsg = await ctx.reply(v2Reply(`${Emoji.LOADING} Fetching from Spotify: **${truncate(query, 50)}**...`));
+        searchMsg = await ctx.reply(v2Reply(`${Emoji.LOADING} Fetching from Spotify: **${truncate(query, 50)}**...`)).catch(() => null);
     }
 
     try {
         // Force Spotify source if not already a URL or prefix
-        const isUrl = /^https?:\/\//.test(query) || /^spotify:/.test(query);
-        const searchQuery = isUrl ? query : (query.startsWith('spsearch:') ? query : `spsearch:${query}`);
+        const isUrl = /^https?:\/\//i.test(query) || /^spotify:/i.test(query);
+        const searchQuery = isUrl ? query : (/^spsearch:/i.test(query) ? query : `spsearch:${query}`);
 
         const result = await client.music.search(searchQuery, 'spsearch');
         const parsed = parseLavalinkResult(result);
@@ -95,13 +96,15 @@ async function handleSpotifyPlay({ ctx, query, client, isSlash, member, guild })
             return;
         }
 
-        let tracks = [];
         const isPlaylistOrAlbum = isRealPlaylistOrAlbum(query, parsed);
+        let tracks = isPlaylistOrAlbum ? parsed.tracks : [parsed.tracks[0]];
 
-        if (isPlaylistOrAlbum) {
-            tracks = parsed.tracks;
-        } else {
-            tracks = [parsed.tracks[0]];
+        tracks = tracks.filter(t => !checkRestrictedSong(t?.info?.title).restricted);
+        if (tracks.length === 0) {
+            const errorPayload = v2Reply(`${Emoji.CROSS} This music was restricted and cannot be played.`, Colors.ERROR);
+            if (isSlash) return ctx.editReply(errorPayload).catch(() => {});
+            if (searchMsg) return searchMsg.edit(errorPayload).catch(() => {});
+            return;
         }
 
         const requester = { id: member.user.id, tag: member.user.displayName || member.user.username };
@@ -113,15 +116,30 @@ async function handleSpotifyPlay({ ctx, query, client, isSlash, member, guild })
         const textChannelId = isSlash ? ctx.channelId : ctx.channel.id;
         const queue = await client.music.createPlayer(
             guildId,
-            voiceCheck.channel?.id || member.voice.channel.id,
+            targetVc.id,
             textChannelId,
             guild.shardId || 0
         );
 
-        const isCurrentlyPlaying = Boolean(queue.current || queue.player?.playing);
-        const positionInQueue = queue.tracks.length + 1;
+        if (targetVc.type === ChannelType.GuildStageVoice) {
+            try {
+                await guild.members.me?.voice?.setSuppressed(false);
+            } catch {
+                await guild.members.me?.voice?.setRequestToSpeak(true).catch(() => {});
+            }
+        }
 
+        const maxQueue = Defaults.MAX_QUEUE_SIZE || 500;
+        if (queue.tracks.length >= maxQueue) {
+            const fullPayload = v2Reply(`${Emoji.CROSS} Queue is full (max **${maxQueue}** tracks).`, Colors.ERROR);
+            if (isSlash) return ctx.editReply(fullPayload).catch(() => {});
+            if (searchMsg) return searchMsg.edit(fullPayload).catch(() => {});
+            return;
+        }
+
+        const isCurrentlyPlaying = Boolean(queue.current);
         queue.add(tracks);
+        const positionInQueue = Math.max(1, queue.tracks.length - tracks.length + 1);
 
         const playlistTitle = parsed.playlistInfo?.name || 'Spotify Playlist';
         const spotEmoji = Emoji.SPOTIFY || '🟢';
@@ -146,6 +164,8 @@ async function handleSpotifyPlay({ ctx, query, client, isSlash, member, guild })
             }
             return;
         }
+
+        queue.updateNowPlayingPanel().catch(() => {});
 
         const requesterName = member.user.displayName || member.user.username;
         const cardText = isPlaylistOrAlbum

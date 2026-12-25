@@ -23,16 +23,18 @@ export default {
 
         switch (action) {
             case 'status': {
-                const isPremium = client.premium.isPremium(message.guild.id);
-                const premiumData = client.premium.getPremium(message.guild.id);
+                const isPremium = await client.premium.isPremium(message.guild.id);
+                const premiumData = await client.premium.getPremium(message.guild.id);
                 const panel = buildPremiumPanel({ isPremium, premiumData, isOwner: true });
                 return message.reply(panel);
             }
 
             case 'add': {
-                if (!targetGuildId) return message.reply(v2Reply(`${Emoji.CROSS} Usage: \`-premium add <guild_id>\``, Colors.ERROR));
+                if (!targetGuildId || !/^\d{17,20}$/.test(targetGuildId)) {
+                    return message.reply(v2Reply(`${Emoji.CROSS} Usage: \`-premium add <guild_id>\` (17-20 digit server ID).`, Colors.ERROR));
+                }
 
-                const success = client.premium.addPremium(targetGuildId, message.author.id);
+                const success = await client.premium.addPremium(targetGuildId, message.author.id);
                 return message.reply(v2Reply(success
                     ? `${Emoji.PREMIUM} Premium activated for guild \`${targetGuildId}\`.`
                     : `${Emoji.CROSS} Failed to add premium.`,
@@ -41,9 +43,11 @@ export default {
             }
 
             case 'remove': {
-                if (!targetGuildId) return message.reply(v2Reply(`${Emoji.CROSS} Usage: \`-premium remove <guild_id>\``, Colors.ERROR));
+                if (!targetGuildId || !/^\d{17,20}$/.test(targetGuildId)) {
+                    return message.reply(v2Reply(`${Emoji.CROSS} Usage: \`-premium remove <guild_id>\` (17-20 digit server ID).`, Colors.ERROR));
+                }
 
-                const removed = client.premium.removePremium(targetGuildId);
+                const removed = await client.premium.removePremium(targetGuildId);
                 return message.reply(v2Reply(removed
                     ? `${Emoji.CHECK} Premium removed from guild \`${targetGuildId}\`.`
                     : `${Emoji.CROSS} Guild was not premium.`,
@@ -52,11 +56,25 @@ export default {
             }
 
             case 'list': {
-                const all = client.premium.getAllPremium();
-                if (all.length === 0) return message.reply(v2Reply(`${Emoji.PREMIUM} No premium guilds.`));
+                const all = await client.premium.getAllPremium();
+                if (!all || all.length === 0) return message.reply(v2Reply(`${Emoji.PREMIUM} No premium guilds.`));
 
-                const list = all.map((g, i) => `\`${i + 1}.\` **${g.guild_id}** — Added by <@${g.added_by}>`).join('\n');
-                return message.reply(v2Reply(`${Emoji.PREMIUM} **Premium Guilds (${all.length}):**\n${list}`));
+                let output = `${Emoji.PREMIUM} **Premium Guilds (${all.length}):**\n`;
+                let shown = 0;
+
+                for (let i = 0; i < all.length; i++) {
+                    const g = all[i];
+                    const line = `\`${i + 1}.\` **${g.guild_id}** — Added by <@${g.added_by}>\n`;
+                    if (output.length + line.length > 3840) {
+                        const remaining = all.length - shown;
+                        output += `-# ...and ${remaining} more guild${remaining === 1 ? '' : 's'}.`;
+                        break;
+                    }
+                    output += line;
+                    shown++;
+                }
+
+                return message.reply(v2Reply(output.trimEnd().slice(0, 3900)));
             }
 
             default:

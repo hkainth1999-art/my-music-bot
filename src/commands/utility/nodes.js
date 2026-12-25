@@ -11,12 +11,24 @@ export default {
     djOnly: false,
 
     async execute(interaction, client) {
-        const panel = await buildLavalinkPanel({ client, activeTab: 'overview' });
-        await interaction.reply(panel);
+        await interaction.deferReply().catch(() => {});
+        if (!interaction.deferred && !interaction.replied) return;
+        try {
+            const panel = await buildLavalinkPanel({ client, activeTab: 'overview' });
+            await interaction.editReply(panel);
+        } catch (err) {
+            const fallback = await buildLavalinkPanel({ client, activeTab: 'overview', includeCanvas: false }).catch(() => null);
+            if (fallback) await interaction.editReply(fallback).catch(() => {});
+        }
     },
 
     async prefixExecute(message, args, client) {
-        const panel = await buildLavalinkPanel({ client, activeTab: 'overview' });
-        await message.reply(panel);
+        try {
+            const panel = await buildLavalinkPanel({ client, activeTab: 'overview' });
+            await message.reply(panel);
+        } catch (err) {
+            const fallback = await buildLavalinkPanel({ client, activeTab: 'overview', includeCanvas: false }).catch(() => null);
+            if (fallback) await message.reply(fallback).catch(() => {});
+        }
     }
 };

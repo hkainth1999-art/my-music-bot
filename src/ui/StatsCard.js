@@ -123,8 +123,8 @@ export async function generateStatsCard(statsData = {}) {
         ctx.fillText(row.label, trayX + 34, ry + 12.5);
         ctx.restore();
 
-        drawLiquidGlassPill(ctx, trayX + trayW - 98, ry, 88, 24, row.val, row.theme, {
-            fontSize: 10.5,
+        drawLiquidGlassPill(ctx, trayX + trayW - 104, ry, 94, 24, row.val, row.theme, {
+            fontSize: 9.5,
             mono: true,
         });
     });
@@ -246,14 +246,14 @@ export async function generateStatsCard(statsData = {}) {
     ctx.fillText('LAVALINK AUDIO CLUSTER // LOAD & LATENCY', rightX + 22, botY + 18);
     ctx.restore();
 
-    drawLiquidGlassPill(ctx, rightX + rightW - 220, botY + 14, 110, 24, `${onlineNodes}/${totalNodes} NODES ONLINE`, 'mint', {
-        fontSize: 10,
+    drawLiquidGlassPill(ctx, rightX + rightW - 236, botY + 14, 134, 24, `${onlineNodes}/${totalNodes} ONLINE`, 'mint', {
+        fontSize: 9.5,
         mono: true,
         icon: 'dot',
     });
 
-    drawLiquidGlassPill(ctx, rightX + rightW - 100, botY + 14, 82, 24, `AVG: ${avgLavalinkPing}`, 'cyan', {
-        fontSize: 10,
+    drawLiquidGlassPill(ctx, rightX + rightW - 94, botY + 14, 80, 24, `AVG ${avgLavalinkPing}`, 'cyan', {
+        fontSize: 9.5,
         mono: true,
     });
 
@@ -277,11 +277,11 @@ export async function generateStatsCard(statsData = {}) {
 
     // Bottom Graph Legend
     ctx.save();
-    ctx.font = `bold 9.5px ${FONT_MONO}`;
+    ctx.font = `bold 9px ${FONT_MONO}`;
     ctx.fillStyle = NeoPalette.textDim;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'bottom';
-    ctx.fillText('NODE 1 (PRIMARY) ──── NODE 2 (MAIN BALANCED) ──── NODE 3 (STANDBY)', graphX + 16, graphY + graphH - 8);
+    ctx.fillText('NODE 1 (PRIMARY) ── NODE 2 (BALANCED) ── NODE 3 (STANDBY)', graphX + 16, graphY + graphH - 8, graphW - 32);
 
     ctx.textAlign = 'right';
     ctx.fillText('LAVALINK v4 HIGH-PERFORMANCE AUDIO PIPELINE', graphX + graphW - 16, graphY + graphH - 8);

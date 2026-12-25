@@ -5,13 +5,13 @@
  * ═══════════════════════════════════════════════════════════════
  */
 
-import dotenv from 'dotenv';
-dotenv.config();
+import 'dotenv/config';
 
 import LyricFlowClient from './src/client/LyricFlowClient.js';
+import Logger from './src/utils/logger.js';
 
 // Validate critical environment variables
-const required = ['DISCORD_TOKEN', 'CLIENT_ID'];
+const required = ['DISCORD_TOKEN', 'CLIENT_ID', 'MONGO_URI'];
 for (const key of required) {
     if (!process.env[key]) {
         console.error(`❌ Missing required environment variable: ${key}`);
@@ -22,4 +22,7 @@ for (const key of required) {
 
 // Create and start the bot
 const client = new LyricFlowClient();
-client.start();
+client.start().catch((err) => {
+    Logger.error('Fatal startup error:', err);
+    process.exit(1);
+});

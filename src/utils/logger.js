@@ -50,7 +50,12 @@ const Logger = {
 
     error(message, error = null) {
         console.log(`${getTimestamp()} ${COLORS.bgRed}${COLORS.white} ERR ${COLORS.reset} ${COLORS.red}${message}${COLORS.reset}`);
-        if (error?.stack) console.error(`${COLORS.dim}${error.stack}${COLORS.reset}`);
+        if (error?.stack) {
+            console.error(`${COLORS.dim}${error.stack}${COLORS.reset}`);
+        } else if (error) {
+            const detail = typeof error === 'string' ? error : (error.message || JSON.stringify(error));
+            console.error(`${COLORS.dim}${detail}${COLORS.reset}`);
+        }
     },
 
     debug(message) {

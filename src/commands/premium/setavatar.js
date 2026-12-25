@@ -79,11 +79,11 @@ export default {
                 if (i.user.id !== authorId) {
                     return i.reply({
                         ...v2Reply(`${Emoji.CROSS} Only the bot owner who invoked this command can click this button!`, Colors.ERROR),
-                        ephemeral: true
-                    });
+                        flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral
+                    }).catch(() => {});
                 }
 
-                await i.deferUpdate();
+                await i.deferUpdate().catch(() => {});
                 collector.stop('owner_confirmed');
                 await performUpdate(warnMsg);
             });

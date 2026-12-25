@@ -1,10 +1,11 @@
-import { Shoukaku, Connectors, Node } from 'shoukaku';
+import { Shoukaku, Connectors } from 'shoukaku';
 import { Kazagumo } from 'kazagumo';
 import QueueManager from './QueueManager.js';
 import { setupPlayerEvents } from './PlayerEvents.js';
 import SpotifyResolver from './SpotifyResolver.js';
 import YouTubeResolver from './YouTubeResolver.js';
 import { checkRestrictedSong } from '../utils/validators.js';
+import { parseLavalinkResult } from '../utils/formatters.js';
 import Logger from '../utils/logger.js';
 
 class MusicManager {
@@ -16,6 +17,12 @@ class MusicManager {
 
         /** @type {Map<string, QueueManager>} Guild ID → QueueManager */
         this.queues = new Map();
+
+        /** @type {Map<string, Promise<QueueManager>>} In-flight createPlayer locks per guild */
+        this._creatingPlayers = new Map();
+
+        /** @type {boolean} Destroyed flag */
+        this._isDestroyed = false;
 
         // Node configuration (Main Node + Backup Nodes)
         const nodes = [
@@ -70,8 +77,8 @@ class MusicManager {
             resume: true,
             resumeTimeout: 60,
             resumeByLibrary: true,
-            reconnectTries: 10,
-            reconnectInterval: 5, // 5 seconds interval between initial Shoukaku attempts
+            reconnectTries: 3,
+            reconnectInterval: 5,
             restTimeout: 15,
             moveOnDisconnect: true,
         });
@@ -80,7 +87,52 @@ class MusicManager {
         this.shoukaku = this.kazagumo.shoukaku;
 
         this._bindEvents();
-        this._startWatchdog();
+
+        // Wait until Discord client is ready so shoukaku.id (User-Id) is guaranteed before watchdog/reconnect runs
+        if (client.isReady?.() && client.user?.id) {
+            this.onClientReady();
+        } else {
+            client.once('clientReady', () => this.onClientReady());
+            client.once('ready', () => this.onClientReady());
+        }
+    }
+
+    /**
+     * Ensure Shoukaku manager has the Discord bot User-Id populated before connecting any Lavalink node
+     * @returns {boolean}
+     */
+    _ensureShoukakuUserId() {
+        if (!this.shoukaku) return false;
+        if (!this.shoukaku.id && this.client?.user?.id) {
+            this.shoukaku.id = this.client.user.id;
+        }
+        return Boolean(this.shoukaku.id);
+    }
+
+    /**
+     * Called once the Discord client is logged in and ready
+     */
+    onClientReady() {
+        if (this._isDestroyed) return;
+        if (!this._ensureShoukakuUserId()) return;
+
+        // Safety net: if Connector missed registering initial nodes (e.g., event naming mismatch), add them now
+        setTimeout(() => {
+            if (this._isDestroyed || !this._ensureShoukakuUserId()) return;
+            for (const config of this.configuredNodes) {
+                if (!this.shoukaku.nodes.has(config.name)) {
+                    try {
+                        this.shoukaku.addNode({ ...config });
+                    } catch (err) {
+                        Logger.warn(`[Lavalink] Failed to add initial node "${config.name}": ${err?.message || err}`);
+                    }
+                }
+            }
+        }, 1000).unref?.();
+
+        if (!this._watchdogInterval) {
+            this._startWatchdog();
+        }
     }
 
     /** Bind Shoukaku & Kazagumo event listeners with persistent auto-reconnection */
@@ -98,6 +150,7 @@ class MusicManager {
         this.shoukaku.on('error', (name, error) => {
             const errDetail = error?.message || (typeof error === 'string' ? error : '') || 'WebSocket connection drop';
             Logger.warn(`[Lavalink] Node "${name}" encountered error: ${errDetail}`);
+            if (!this._ensureShoukakuUserId()) return;
             const node = this.shoukaku?.nodes?.get(name);
             if (!node || node.state === 3 /* DISCONNECTED */) {
                 this._scheduleNodeReconnect(name, 'error', { error: errDetail });
@@ -106,17 +159,23 @@ class MusicManager {
 
         this.shoukaku.on('close', (name, code, reason) => {
             const reasonStr = reason || (code === 1006 ? 'Abnormal closure (TCP/Tunnel reset)' : 'Socket closed');
-            Logger.warn(`[Lavalink Auto-Reconnect] Node "${name}" connection closed (Code: ${code}, Reason: "${reasonStr}"). Triggering auto-reconnect...`);
-            this._scheduleNodeReconnect(name, 'close', { code, reason: reasonStr });
+            Logger.warn(`[Lavalink Auto-Reconnect] Node "${name}" connection closed (Code: ${code}, Reason: "${reasonStr}").`);
+            if (!this._ensureShoukakuUserId()) return;
+            // Shoukaku's Node.close() automatically starts its reconnect loop; only schedule ours if already disconnected/unmapped
+            const node = this.shoukaku?.nodes?.get(name);
+            if (!node || node.state === 3 /* DISCONNECTED */) {
+                this._scheduleNodeReconnect(name, 'close', { code, reason: reasonStr });
+            }
         });
 
         this.shoukaku.on('disconnect', (name, count) => {
             Logger.warn(`[Lavalink Auto-Reconnect] Node "${name}" disconnected (Migrated players: ${count}). Scheduling persistent retry loop...`);
+            if (!this._ensureShoukakuUserId()) return;
             this._scheduleNodeReconnect(name, 'disconnect', { count });
         });
 
-        this.kazagumo.on('error', (name, error) => {
-            Logger.warn(`Kazagumo node "${name}" error:`, error?.message || error);
+        this.kazagumo.on('playerError', (player, error) => {
+            Logger.warn(`Kazagumo player error in guild ${player?.guildId}:`, error?.message || error);
         });
     }
 
@@ -135,14 +194,14 @@ class MusicManager {
 
     /**
      * Schedule an automatic reconnection for a closed/disconnected Lavalink node
-     * Handles any closure reason (network drop, Lavalink restart, 1006 abnormal, etc.)
-     * Uses jittered exponential backoff and retries indefinitely until reconnected.
+     * Uses jittered exponential backoff and retries until reconnected.
      * @param {string} name - Node name
-     * @param {string} triggerReason - Event trigger (close, disconnect, error, watchdog)
+     * @param {string} triggerReason - Event trigger
      * @param {object} [details={}] - Contextual event details
      */
     _scheduleNodeReconnect(name, triggerReason, details = {}) {
         if (this._isDestroyed) return;
+        if (!this._ensureShoukakuUserId()) return;
         if (this._reconnectTimers.has(name) || this._reconnectingNodes.has(name)) {
             return;
         }
@@ -152,11 +211,15 @@ class MusicManager {
             this._clearNodeReconnect(name);
             return;
         }
+        if (node && (node.state === 0 /* CONNECTING */ || node.state === 2 /* DISCONNECTING */)) {
+            // Shoukaku is already actively connecting/reconnecting this node
+            return;
+        }
 
         const attempt = (this._reconnectAttempts.get(name) || 0) + 1;
         this._reconnectAttempts.set(name, attempt);
 
-        // Exponential backoff with random jitter (2.5s, 3.5s, 5s ... max 15s)
+        // Exponential backoff with random jitter (2.5s, 3.7s, 5s ... max 15s)
         const delay = Math.min(15000, 2500 + (Math.min(attempt, 10) * 1200)) + Math.floor(Math.random() * 500);
 
         Logger.lavalink(`[Lavalink Auto-Reconnect] Scheduling reconnection for node "${name}" in ${Math.round(delay / 1000)}s (Attempt #${attempt}, Trigger: ${triggerReason})...`);
@@ -165,20 +228,29 @@ class MusicManager {
             this._reconnectTimers.delete(name);
             await this._reconnectNode(name);
         }, delay);
+        timer.unref?.();
 
         this._reconnectTimers.set(name, timer);
     }
 
     /**
-     * Perform the actual node reconnection attempt
+     * Perform the actual node reconnection attempt using Shoukaku's managed addNode/connect lifecycle
      * @param {string} name - Node name
      */
     async _reconnectNode(name) {
         if (this._isDestroyed) return;
+        if (!this._ensureShoukakuUserId()) {
+            this._reconnectingNodes.delete(name);
+            return;
+        }
 
         const node = this.shoukaku?.nodes?.get(name);
         if (node && node.state === 1 /* CONNECTED */) {
             this._clearNodeReconnect(name);
+            return;
+        }
+        if (node && (node.state === 0 /* CONNECTING */ || node.state === 2 /* DISCONNECTING */)) {
+            this._reconnectingNodes.delete(name);
             return;
         }
 
@@ -193,12 +265,10 @@ class MusicManager {
                     await node.connect();
                 }
             } else {
-                // If node was somehow unmapped, recreate from configuration
                 const nodeConfig = this.configuredNodes.find(n => n.name === name);
                 if (nodeConfig) {
-                    const newNode = new Node(this.shoukaku, nodeConfig);
-                    this.shoukaku.nodes.set(name, newNode);
-                    await newNode.connect();
+                    // Use shoukaku.addNode() so all event forwarders (ready, error, close, raw, disconnect) are bound
+                    this.shoukaku.addNode({ ...nodeConfig });
                 }
             }
 
@@ -207,9 +277,12 @@ class MusicManager {
                 Logger.lavalink(`[Lavalink Auto-Reconnect] Node "${name}" successfully reconnected on attempt #${attempt}!`);
                 this._clearNodeReconnect(name);
                 await this._recoverPlayersAfterReconnect(name);
-            } else {
+            } else if (!updatedNode || updatedNode.state === 3 /* DISCONNECTED */) {
                 this._reconnectingNodes.delete(name);
                 this._scheduleNodeReconnect(name, 'retry');
+            } else {
+                // CONNECTING / DISCONNECTING — Shoukaku will emit 'ready' or 'error' when settled
+                this._reconnectingNodes.delete(name);
             }
         } catch (err) {
             this._reconnectingNodes.delete(name);
@@ -225,20 +298,23 @@ class MusicManager {
         if (this._watchdogInterval) clearInterval(this._watchdogInterval);
         this._watchdogInterval = setInterval(() => {
             if (this._isDestroyed || !this.shoukaku) return;
+            if (!this._ensureShoukakuUserId()) return;
+
             for (const config of this.configuredNodes) {
                 const node = this.shoukaku.nodes.get(config.name);
-                const isConnected = node && (node.state === 1 /* CONNECTED */ || node.state === 0 /* CONNECTING */);
-                if (!isConnected && !this._reconnectTimers.has(config.name) && !this._reconnectingNodes.has(config.name)) {
+                const isActive = node && (node.state === 1 /* CONNECTED */ || node.state === 0 /* CONNECTING */ || node.state === 2 /* DISCONNECTING */);
+                if (!isActive && !this._reconnectTimers.has(config.name) && !this._reconnectingNodes.has(config.name)) {
                     Logger.lavalink(`[Lavalink Watchdog] Node "${config.name}" is offline. Triggering auto-reconnect...`);
                     this._scheduleNodeReconnect(config.name, 'watchdog');
                 }
             }
         }, 15000);
+        this._watchdogInterval.unref?.();
     }
 
     /**
      * Recover active guild players after a Lavalink node reconnects
-     * Ensures playback resumes smoothly without user re-triggering commands
+     * Restores track playback from saved position, volume, and audio filter
      * @param {string} nodeName
      */
     async _recoverPlayersAfterReconnect(nodeName) {
@@ -249,14 +325,24 @@ class MusicManager {
             try {
                 if (queue._isDestroyed || queue.manuallyStopped || !queue.current) continue;
 
-                const player = queue.player;
-                const isPlaying = player?.playing || (player?.shoukaku?.track && !player?.shoukaku?.paused);
+                const playerNodeName = queue.player?.shoukaku?.node?.name || queue.player?.node?.name;
+                if (playerNodeName && playerNodeName !== nodeName) continue;
 
-                if (!isPlaying && !queue.paused) {
-                    Logger.music(`[Lavalink Player Recovery] Re-syncing playback in guild ${guildId} for "${queue.current.info?.title}"...`);
+                const shoukakuPlayer = queue.player?.shoukaku || queue.player;
+                const isActuallyPlaying = Boolean(shoukakuPlayer?.track) && !queue.paused;
+
+                if (!isActuallyPlaying && !queue.paused) {
+                    const resumePos = queue.lastPosition > 0 ? queue.lastPosition : 0;
+                    Logger.music(`[Lavalink Player Recovery] Re-syncing playback in guild ${guildId} for "${queue.current.info?.title}" at ${Math.floor(resumePos / 1000)}s...`);
+                    queue._resumePosition = resumePos;
                     await queue.play().catch(err => {
                         Logger.warn(`[Lavalink Player Recovery] Failed to auto-resume playback in guild ${guildId}: ${err?.message || err}`);
                     });
+                    await queue.setVolume(queue.volume, false).catch(() => {});
+                    if (queue.activeFilter) {
+                        const { default: AudioFilters } = await import('./AudioFilters.js');
+                        await AudioFilters.apply(queue.player, queue.activeFilter).catch(() => {});
+                    }
                 }
             } catch (err) {
                 Logger.error(`[Lavalink Player Recovery] Error recovering player in guild ${guildId}:`, err);
@@ -265,12 +351,14 @@ class MusicManager {
     }
 
     /**
-     * Get all connected & active Lavalink nodes
+     * Get all connected Lavalink nodes sorted by lowest penalty load
      * @returns {Array}
      */
     getNodes() {
         if (!this.shoukaku || !this.shoukaku.nodes) return [];
-        return Array.from(this.shoukaku.nodes.values()).filter((n) => n.state === 2 || n.state === 1);
+        return Array.from(this.shoukaku.nodes.values())
+            .filter((n) => n.state === 1 /* CONNECTED */)
+            .sort((a, b) => (a.penalties ?? 0) - (b.penalties ?? 0));
     }
 
     /**
@@ -284,7 +372,7 @@ class MusicManager {
     }
 
     /**
-     * Create a player and queue for a guild
+     * Create a player and queue for a guild (concurrency-safe)
      * @param {string} guildId
      * @param {string} voiceChannelId
      * @param {string} textChannelId
@@ -292,67 +380,85 @@ class MusicManager {
      * @returns {Promise<QueueManager>}
      */
     async createPlayer(guildId, voiceChannelId, textChannelId, shardId = 0) {
-        let queue = this.queues.get(guildId);
-        if (queue) {
-            queue.textChannelId = textChannelId;
-            return queue;
+        const existingQueue = this.queues.get(guildId);
+        if (existingQueue && !existingQueue._isDestroyed) {
+            existingQueue.textChannelId = textChannelId;
+            if (voiceChannelId) existingQueue.voiceChannelId = voiceChannelId;
+            return existingQueue;
         }
 
-        let player = this.kazagumo.players.get(guildId);
-        if (!player) {
-            player = await this.kazagumo.createPlayer({
-                guildId,
-                textId: textChannelId,
-                voiceId: voiceChannelId,
-                deaf: false,
-                shardId,
-            });
+        if (this._creatingPlayers.has(guildId)) {
+            return this._creatingPlayers.get(guildId);
         }
 
-        // Create a new queue manager for this guild
-        queue = new QueueManager({
-            guildId,
-            textChannelId,
-            voiceChannelId,
-            player,
-            client: this.client,
-        });
+        const createPromise = (async () => {
+            try {
+                let player = this.kazagumo.players.get(guildId);
+                if (!player) {
+                    player = await this.kazagumo.createPlayer({
+                        guildId,
+                        textId: textChannelId,
+                        voiceId: voiceChannelId,
+                        deaf: false,
+                        shardId,
+                    });
+                }
 
-        // Setup player event listeners for Now Playing panel cards
-        setupPlayerEvents(player, queue, this.client);
+                // Create a new queue manager for this guild
+                const queue = new QueueManager({
+                    guildId,
+                    textChannelId,
+                    voiceChannelId,
+                    player,
+                    client: this.client,
+                });
 
-        // Set initial volume & settings
-        const settings = this.client.guildSettings.get(guildId);
-        queue.volume = settings?.default_volume || 80;
-        queue.twentyFourSeven = !!settings?.twenty_four_seven;
-        queue.autoplay = !!settings?.autoplay;
+                // Setup player event listeners for Now Playing panel cards
+                setupPlayerEvents(player, queue, this.client);
 
-        // Default Apple Music Clarity EQ (tames boomy sub-bass, brings out vocal clarity)
-        if (player.shoukaku && typeof player.shoukaku.setFilters === 'function') {
-            player.shoukaku.setFilters({
-                equalizer: [
-                    { band: 0, gain: -0.15 },
-                    { band: 1, gain: -0.10 },
-                    { band: 2, gain: -0.05 },
-                    { band: 3, gain: 0.0 },
-                    { band: 4, gain: 0.0 },
-                    { band: 5, gain: 0.03 },
-                    { band: 6, gain: 0.06 },
-                    { band: 7, gain: 0.09 },
-                    { band: 8, gain: 0.12 },
-                    { band: 9, gain: 0.15 },
-                    { band: 10, gain: 0.15 },
-                    { band: 11, gain: 0.12 },
-                    { band: 12, gain: 0.08 },
-                    { band: 13, gain: 0.05 }
-                ]
-            }).catch(() => {});
-        }
+                // Set initial volume & settings
+                const settings = this.client.guildSettings.get(guildId);
+                const initialVolume = settings?.default_volume ?? 80;
+                queue.twentyFourSeven = !!settings?.twenty_four_seven;
+                queue.autoplay = !!settings?.autoplay;
 
-        this.queues.set(guildId, queue);
-        Logger.music(`Kazagumo Player created for guild ${guildId} in channel ${voiceChannelId}`);
+                // Apply initial volume on Lavalink player without updating non-existent NP panel
+                await queue.setVolume(initialVolume, false).catch(() => {});
 
-        return queue;
+                // Default Apple Music Clarity EQ (tames boomy sub-bass, brings out vocal clarity)
+                if (player.shoukaku && typeof player.shoukaku.setFilters === 'function') {
+                    player.shoukaku.setFilters({
+                        equalizer: [
+                            { band: 0, gain: -0.15 },
+                            { band: 1, gain: -0.10 },
+                            { band: 2, gain: -0.05 },
+                            { band: 3, gain: 0.0 },
+                            { band: 4, gain: 0.0 },
+                            { band: 5, gain: 0.03 },
+                            { band: 6, gain: 0.06 },
+                            { band: 7, gain: 0.09 },
+                            { band: 8, gain: 0.12 },
+                            { band: 9, gain: 0.15 },
+                            { band: 10, gain: 0.15 },
+                            { band: 11, gain: 0.12 },
+                            { band: 12, gain: 0.08 },
+                            { band: 13, gain: 0.05 }
+                        ]
+                    }).catch(() => {});
+                    queue.activeFilter = 'clarity';
+                }
+
+                this.queues.set(guildId, queue);
+                Logger.music(`Kazagumo Player created for guild ${guildId} in channel ${voiceChannelId}`);
+
+                return queue;
+            } finally {
+                this._creatingPlayers.delete(guildId);
+            }
+        })();
+
+        this._creatingPlayers.set(guildId, createPromise);
+        return createPromise;
     }
 
     /**
@@ -383,25 +489,24 @@ class MusicManager {
             const player = this.kazagumo.players.get(guildId);
             if (player) {
                 await player.destroy().catch(() => {});
-            }
-
-            try {
-                await this.shoukaku.leaveVoiceChannel(guildId);
-            } catch {
-                // Player might already be disconnected
+            } else {
+                try {
+                    await this.shoukaku.leaveVoiceChannel(guildId);
+                } catch {
+                    // Player might already be disconnected
+                }
             }
 
             Logger.music(`Player destroyed for guild ${guildId}`);
         } finally {
             setTimeout(() => {
                 this._destroyingGuilds?.delete(guildId);
-            }, 1000);
+            }, 300);
         }
     }
 
     /**
-     * Search for tracks using Lavalink v4 with native multi-source support (YouTube Primary)
-     * (YouTube, Spotify, SoundCloud, Apple Music, Deezer, Bandcamp, Twitch, Vimeo, etc.)
+     * Search for tracks using Lavalink v4 with sequential node failover & client fallbacks
      * @param {string} query - Search query or URL
      * @param {string} source - Search source or prefix (ytsearch, spsearch, scsearch, amsearch, dzsearch, bcsearch, auto)
      * @returns {Promise<object>} Search result
@@ -414,79 +519,64 @@ class MusicManager {
         const nodes = this.getNodes();
         if (nodes.length === 0) throw new Error('No Lavalink nodes are currently available.');
 
-        // Fast parallel search across all nodes with timeout
-        const resolveParallel = async (searchQuery, timeoutMs = 6000) => {
-            const promises = nodes.map(async (node) => {
+        // Query best node first, falling back to backup nodes on error/timeout
+        const resolveWithFailover = async (searchQuery, timeoutMs = 6000) => {
+            for (const node of nodes) {
                 let timer;
-                const timeoutPromise = new Promise((_, reject) => {
-                    timer = setTimeout(() => reject(new Error('Timeout')), timeoutMs);
-                });
+                try {
+                    const res = await Promise.race([
+                        node.rest.resolve(searchQuery),
+                        new Promise((_, reject) => {
+                            timer = setTimeout(() => reject(new Error('Timeout')), timeoutMs);
+                        }),
+                    ]);
+                    clearTimeout(timer);
 
-                const fetchPromise = (async () => {
-                    try {
-                        const res = await node.rest.resolve(searchQuery);
-                        if (timer) clearTimeout(timer);
-                        const rawTracks = Array.isArray(res?.tracks) ? res.tracks :
-                            (Array.isArray(res?.data) ? res.data :
-                            (res?.data?.tracks || (res?.data?.encoded ? [res.data] : [])));
-
-                        const hasData = res && res.loadType !== 'empty' && res.loadType !== 'error' && rawTracks.length > 0;
-                        if (hasData) {
-                            if (!res.data) res.data = rawTracks;
-                            if (!res.tracks) res.tracks = rawTracks;
-                            return res;
-                        }
-                    } catch {
-                        if (timer) clearTimeout(timer);
+                    const parsed = parseLavalinkResult(res);
+                    if (res && res.loadType !== 'empty' && res.loadType !== 'error' && parsed.tracks.length > 0) {
+                        if (!res.data) res.data = parsed.tracks;
+                        if (!res.tracks) res.tracks = parsed.tracks;
+                        return res;
                     }
-                    throw new Error('No data');
-                })();
-
-                return Promise.race([fetchPromise, timeoutPromise]);
-            });
-
-            try {
-                return await Promise.any(promises);
-            } catch {
-                return null;
+                } catch {
+                    clearTimeout(timer);
+                }
             }
+            return null;
         };
 
-        const isUrl = /^https?:\/\//.test(query);
+        const trimmedQuery = String(query || '').trim();
+        const isUrl = /^(https?:\/\/|spotify:)/i.test(trimmedQuery);
 
-        // 1. Direct URLs (YouTube, Spotify, SoundCloud, Apple Music, Deezer, Bandcamp, Twitch, Vimeo, etc.)
+        // 1. Direct URLs & Spotify URIs
         if (isUrl) {
-            const directRes = await resolveParallel(query, 6000);
-            if (directRes && directRes.data && directRes.loadType !== 'empty' && directRes.loadType !== 'error') {
-                return directRes;
+            if (/^https?:\/\//i.test(trimmedQuery)) {
+                const directRes = await resolveWithFailover(trimmedQuery, 6000);
+                if (directRes) return directRes;
             }
 
-            // Client-side fallback for Spotify URLs if needed
-            if (SpotifyResolver.isSpotifyUrl(query)) {
-                const spData = await SpotifyResolver.resolveUrl(query);
+            // Client-side fallback for Spotify URLs / URIs
+            if (SpotifyResolver.isSpotifyUrl(trimmedQuery)) {
+                const spData = await SpotifyResolver.resolveUrl(trimmedQuery);
                 if (spData && spData.tracks && spData.tracks.length > 0) {
                     if (spData.type === 'track') {
-                        const trackRes = await resolveParallel(`ytsearch:${spData.tracks[0].query}`);
-                        if (trackRes?.data) return trackRes;
+                        const trackRes = await resolveWithFailover(`ytsearch:${spData.tracks[0].query}`);
+                        if (trackRes) return trackRes;
                     } else {
-                        const resolvedTracks = [];
-                        for (let i = 0; i < spData.tracks.length; i++) {
-                            const tr = spData.tracks[i];
-                            resolvedTracks.push({
-                                info: {
-                                    title: tr.title,
-                                    author: tr.artist,
-                                    length: tr.duration || 0,
-                                    artworkUrl: tr.thumbnail,
-                                    uri: query,
-                                    isSeekable: true,
-                                    isStream: false,
-                                    identifier: null,
-                                },
-                                query: tr.query,
-                                encoded: null,
-                            });
-                        }
+                        const resolvedTracks = spData.tracks.map((tr) => ({
+                            info: {
+                                title: tr.title,
+                                author: tr.artist,
+                                length: tr.duration || 0,
+                                artworkUrl: tr.thumbnail,
+                                uri: tr.uri || null,
+                                isSeekable: true,
+                                isStream: false,
+                                identifier: null,
+                            },
+                            query: tr.query,
+                            encoded: null,
+                        }));
                         return {
                             loadType: 'playlist',
                             data: {
@@ -497,19 +587,53 @@ class MusicManager {
                     }
                 }
             }
+
+            // Client-side fallback for YouTube URLs if Lavalink direct URL resolve failed
+            if (YouTubeResolver.isYouTubeUrl(trimmedQuery)) {
+                const ytData = await YouTubeResolver.resolveUrl(trimmedQuery);
+                if (ytData && ytData.tracks && ytData.tracks.length > 0) {
+                    if (ytData.type === 'track') {
+                        const trackRes = await resolveWithFailover(`ytsearch:${ytData.tracks[0].query}`);
+                        if (trackRes) return trackRes;
+                    } else {
+                        const resolvedTracks = ytData.tracks.map((tr) => ({
+                            info: {
+                                title: tr.title,
+                                author: tr.artist,
+                                length: 0,
+                                artworkUrl: tr.thumbnail,
+                                uri: null,
+                                isSeekable: true,
+                                isStream: false,
+                                identifier: null,
+                            },
+                            query: tr.query,
+                            encoded: null,
+                        }));
+                        return {
+                            loadType: 'playlist',
+                            data: {
+                                info: { name: ytData.title || 'YouTube Playlist' },
+                                tracks: resolvedTracks
+                            }
+                        };
+                    }
+                }
+            }
+
+            return { loadType: 'empty', data: [] };
         }
 
         // 2. Explicit prefix already present in query
-        const hasPrefix = /^(ytsearch|spsearch|scsearch|amsearch|dzsearch|bcsearch|jiosaavn|youtube|spotify|soundcloud|apple|deezer|bandcamp):/.test(query);
+        const hasPrefix = /^(ytsearch|spsearch|scsearch|amsearch|dzsearch|bcsearch|jiosaavn|youtube|spotify|soundcloud|apple|deezer|bandcamp):/i.test(trimmedQuery);
         if (hasPrefix) {
-            const res = await resolveParallel(query, 6000);
-            if (res && res.data && res.loadType !== 'empty' && res.loadType !== 'error') {
-                return res;
-            }
+            const res = await resolveWithFailover(trimmedQuery, 6000);
+            if (res) return res;
         }
 
         // 3. Clean user query
-        const cleanQuery = query.replace(/^(ytsearch|spsearch|scsearch|amsearch|dzsearch|bcsearch|jiosaavn|youtube|spotify|soundcloud|apple|deezer|bandcamp|yt|sp|sc|am|dz|bc):/i, '').trim();
+        const cleanQuery = trimmedQuery.replace(/^(ytsearch|spsearch|scsearch|amsearch|dzsearch|bcsearch|jiosaavn|youtube|spotify|soundcloud|apple|deezer|bandcamp|yt|sp|sc|am|dz|bc):/i, '').trim();
+        if (!cleanQuery) return { loadType: 'empty', data: [] };
 
         // 4. Source-based targeted search
         const sourceMap = {
@@ -529,31 +653,49 @@ class MusicManager {
 
         const targetPrefix = sourceMap[source];
         if (targetPrefix) {
-            const targetedRes = await resolveParallel(`${targetPrefix}:${cleanQuery}`, 6000);
-            if (targetedRes && targetedRes.data && targetedRes.loadType !== 'empty' && targetedRes.loadType !== 'error') {
-                return targetedRes;
-            }
+            const targetedRes = await resolveWithFailover(`${targetPrefix}:${cleanQuery}`, 6000);
+            if (targetedRes) return targetedRes;
         }
 
         // 5. Primary Search: YouTube via Lavalink
-        const ytRes = await resolveParallel(`ytsearch:${cleanQuery}`, 5000);
-        if (ytRes && ytRes.data && ytRes.loadType !== 'empty' && ytRes.loadType !== 'error') {
-            return ytRes;
-        }
+        const ytRes = await resolveWithFailover(`ytsearch:${cleanQuery}`, 5000);
+        if (ytRes) return ytRes;
 
         // 6. Secondary Fallback: Spotify via Lavalink
-        const spRes = await resolveParallel(`spsearch:${cleanQuery}`, 5000);
-        if (spRes && spRes.data && spRes.loadType !== 'empty' && spRes.loadType !== 'error') {
-            return spRes;
-        }
+        const spRes = await resolveWithFailover(`spsearch:${cleanQuery}`, 5000);
+        if (spRes) return spRes;
 
         // 7. Tertiary Fallback: SoundCloud via Lavalink
-        const scRes = await resolveParallel(`scsearch:${cleanQuery}`, 5000);
-        if (scRes && scRes.data && scRes.loadType !== 'empty' && scRes.loadType !== 'error') {
-            return scRes;
-        }
+        const scRes = await resolveWithFailover(`scsearch:${cleanQuery}`, 5000);
+        if (scRes) return scRes;
 
         return { loadType: 'empty', data: [] };
+    }
+
+    /**
+     * Cleanup watchdog, reconnect timers, and Lavalink nodes on shutdown
+     */
+    destroy() {
+        this._isDestroyed = true;
+        if (this._watchdogInterval) {
+            clearInterval(this._watchdogInterval);
+            this._watchdogInterval = null;
+        }
+        for (const timer of this._reconnectTimers.values()) {
+            clearTimeout(timer);
+        }
+        this._reconnectTimers.clear();
+        this._reconnectingNodes.clear();
+        this._reconnectAttempts.clear();
+        this._creatingPlayers.clear();
+
+        if (this.shoukaku?.nodes) {
+            for (const node of this.shoukaku.nodes.values()) {
+                try {
+                    node.disconnect?.(1000, 'Bot shutdown');
+                } catch {}
+            }
+        }
     }
 }
 

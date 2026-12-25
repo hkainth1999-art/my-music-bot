@@ -15,7 +15,7 @@ class HistoryManager {
      * @param {string} requesterTag
      */
     async addEntry(guildId, trackInfo, requesterId, requesterTag) {
-        if (!guildId) return;
+        if (!guildId || !trackInfo) return;
 
         try {
             await PlayHistoryModel.create({
@@ -30,7 +30,7 @@ class HistoryManager {
                 playedAt: new Date(),
             });
 
-            // Enforce max 10 songs limit per server
+            // Enforce max songs limit per server
             const maxAllowed = Defaults.MAX_HISTORY || 10;
             const historyDocs = await PlayHistoryModel.find({ guildId })
                 .sort({ playedAt: -1 })
@@ -54,10 +54,11 @@ class HistoryManager {
      */
     async getHistory(guildId, limit = 10) {
         if (!guildId) return [];
+        const safeLimit = Math.max(1, Math.min(50, Math.floor(Number(limit) || 10)));
         try {
             const docs = await PlayHistoryModel.find({ guildId })
                 .sort({ playedAt: -1 })
-                .limit(limit)
+                .limit(safeLimit)
                 .lean();
 
             return docs.map(doc => ({
@@ -70,7 +71,7 @@ class HistoryManager {
                 track_duration: doc.trackDuration,
                 requester_id: doc.requesterId,
                 requester_tag: doc.requesterTag,
-                played_at: Math.floor(doc.playedAt.getTime() / 1000),
+                played_at: doc.playedAt ? Math.floor(new Date(doc.playedAt).getTime() / 1000) : null,
             }));
         } catch (err) {
             Logger.error(`Failed to fetch play history for guild ${guildId}: ${err.message}`);

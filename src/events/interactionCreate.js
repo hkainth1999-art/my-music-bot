@@ -103,6 +103,7 @@ async function handleSlashCommand(interaction, client) {
 }
 
 async function handleButton(interaction, client) {
+    if (client.errorHandler?.isDuplicate(interaction.id)) return;
     const customId = interaction.customId;
 
     if (customId === 'jtc_btn_open_setup' || customId.startsWith('jtc_setup_btn_') || customId.startsWith('jtc_setup_toggle_')) {
@@ -143,7 +144,16 @@ async function handleButton(interaction, client) {
                 });
             }
 
-            await interaction.deferUpdate();
+            const me = interaction.guild.members.me;
+            if (!me?.permissions?.has(PermissionsBitField.Flags.ManageChannels)) {
+                return interaction.reply({
+                    ...v2Reply(`${Emoji.CROSS} I need **Manage Channels** permission to auto-create Join to Create channels.`, Colors.ERROR),
+                    flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+                }).catch(() => {});
+            }
+
+            const deferred = await interaction.deferUpdate().then(() => true).catch(() => false);
+            if (!deferred) return;
             const guild = interaction.guild;
 
             // 1. Create Category named "🔊 Temp Voice"
@@ -168,9 +178,18 @@ async function handleButton(interaction, client) {
                 userLimit: 0,
             }).catch(() => null);
 
+            if (!triggerChannel) {
+                if (controlChannel) await controlChannel.delete('JTC setup rollback').catch(() => {});
+                if (category) await category.delete('JTC setup rollback').catch(() => {});
+                return interaction.followUp({
+                    ...v2Reply(`${Emoji.CROSS} Failed to create Join to Create voice channel. Check bot permissions.`, Colors.ERROR),
+                    flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+                }).catch(() => {});
+            }
+
             // 4. Save Config in DB
-            const savedConfig = client.tempVoice.saveConfig(guild.id, {
-                channel_id: triggerChannel?.id || null,
+            const savedConfig = await client.tempVoice.saveConfig(guild.id, {
+                channel_id: triggerChannel.id,
                 category_id: category?.id || null,
                 control_channel_id: controlChannel?.id || null,
                 default_limit: 0,
@@ -188,7 +207,8 @@ async function handleButton(interaction, client) {
         }
 
         if (customId === 'jtc_setup_btn_reset') {
-            await interaction.deferUpdate();
+            const deferred = await interaction.deferUpdate().then(() => true).catch(() => false);
+            if (!deferred) return;
             const guild = interaction.guild;
             const config = client.tempVoice.getConfig(guild.id);
 
@@ -203,9 +223,12 @@ async function handleButton(interaction, client) {
                 }
                 if (config.category_id) {
                     const cat = guild.channels.cache.get(config.category_id);
-                    if (cat) await cat.delete('JTC system reset').catch(() => {});
+                    if (cat && cat.children?.cache?.size === 0) {
+                        await cat.delete('JTC system reset').catch(() => {});
+                    }
                 }
-                client.tempVoice.deleteConfig(guild.id);
+                await client.tempVoice.deleteConfig(guild.id);
+                client.tempVoice.clearGuildChannels(guild.id);
             }
 
             const freshConfig = client.tempVoice.getConfig(guild.id);
@@ -276,28 +299,35 @@ async function handleButton(interaction, client) {
         }
 
         if (customId === 'jtc_setup_btn_postpanel') {
-            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+            const deferred = await interaction.deferReply({ flags: MessageFlags.Ephemeral }).then(() => true).catch(() => false);
+            if (!deferred) return;
             const config = client.tempVoice.getConfig(interaction.guildId);
             const targetChannel = config?.control_channel_id
                 ? (interaction.guild.channels.cache.get(config.control_channel_id) || interaction.channel)
                 : interaction.channel;
 
             const messages = await targetChannel.messages?.fetch({ limit: 20 }).catch(() => null);
-            const existingPanel = messages?.find((m) => m.author.id === client.user.id && m.components?.length > 0);
+            const existingPanel = messages?.find((m) =>
+                m.author.id === client.user.id &&
+                JSON.stringify(m.components || []).includes('jtc_btn_name')
+            );
 
             if (existingPanel) {
                 return interaction.editReply({
                     ...v2Reply(`${Emoji.INFO || 'ℹ️'} **Master Control Panel Already Sent & Active!**\nThe Master Control Panel is already posted and working in <#${targetChannel.id}>.`),
                     flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
-                });
+                }).catch(() => {});
             }
 
             const masterPanel = await buildTempVoiceControlPanelPayload({ guild: interaction.guild });
-            await targetChannel.send(masterPanel).catch(() => {});
+            const sent = await targetChannel.send(masterPanel).catch(() => null);
+            if (!sent) {
+                return interaction.editReply(v2Reply(`${Emoji.CROSS} Failed to send Master Control Panel to <#${targetChannel.id}>. Check channel permissions.`, Colors.ERROR)).catch(() => {});
+            }
             return interaction.editReply({
                 ...v2Reply(`${Emoji.CHECK || '✅'} **Master Control Panel Sent!** Posted in <#${targetChannel.id}>.`, Colors.SUCCESS),
                 flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
-            });
+            }).catch(() => {});
         }
     }
 
@@ -312,17 +342,33 @@ async function handleButton(interaction, client) {
         };
         const dbKey = keyMap[feature];
         if (dbKey) {
+            if (!currentConfig.channel_id) {
+                return interaction.reply({
+                    ...v2Reply(`${Emoji.CROSS} Please configure a Join to Create trigger channel first.`, Colors.ERROR),
+                    flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+                }).catch(() => {});
+            }
+            const deferred = await interaction.deferUpdate().then(() => true).catch(() => false);
+            if (!deferred) return;
             const currentVal = currentConfig[dbKey] ?? 1;
             const newVal = currentVal === 0 ? 1 : 0;
-            const updatedConfig = client.tempVoice.saveConfig(interaction.guildId, { [dbKey]: newVal });
+            const updatedConfig = await client.tempVoice.saveConfig(interaction.guildId, { [dbKey]: newVal });
             const panel = buildTempVoiceSettingsPanel({ guild: interaction.guild, config: updatedConfig });
-            return interaction.update(panel).catch(() => {});
+            return interaction.editReply(panel).catch(() => {});
         }
     }
 
     if (!customId.startsWith('lyricflow_')) return;
 
     if (customId === 'lyricflow_247_enable' || customId === 'lyricflow_247_disable') {
+        const premCheck = checkPremium(interaction.guildId, client.premium);
+        if (!premCheck.valid && !isOwner(interaction.user.id)) {
+            return interaction.reply({
+                ...v2Reply(premCheck.message, Colors.ERROR),
+                flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+            }).catch(() => {});
+        }
+
         const voiceCheck = checkSameChannel(interaction.member, interaction.guild);
         if (!voiceCheck.valid) {
             return interaction.reply({
@@ -330,6 +376,9 @@ async function handleButton(interaction, client) {
                 flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
             }).catch(() => {});
         }
+
+        const deferred = await interaction.deferUpdate().then(() => true).catch(() => false);
+        if (!deferred) return;
 
         const isEnable = customId === 'lyricflow_247_enable';
         const queue = client.music.getQueue(interaction.guildId);
@@ -341,7 +390,7 @@ async function handleButton(interaction, client) {
             }
         }
 
-        client.guildSettings.set(interaction.guildId, 'twenty_four_seven', isEnable ? 1 : 0);
+        await client.guildSettings.set(interaction.guildId, 'twenty_four_seven', isEnable ? 1 : 0);
 
         const updatedPanel = buildTwentyFourSevenPanel({
             isEnabled: isEnable,
@@ -349,7 +398,7 @@ async function handleButton(interaction, client) {
             client,
         });
 
-        return interaction.update(updatedPanel).catch(() => {});
+        return interaction.editReply(updatedPanel).catch(() => {});
     }
 
     if (customId.startsWith('lyricflow_noprefix_')) {
@@ -360,10 +409,12 @@ async function handleButton(interaction, client) {
             }).catch(() => {});
         }
         if (customId === 'lyricflow_noprefix_refresh') {
+            const deferred = await interaction.deferUpdate().then(() => true).catch(() => false);
+            if (!deferred) return;
             const guilds = await client.noPrefix.getByType('guild');
             const users = await client.noPrefix.getByType('user');
             const panel = buildNoPrefixPanel({ guilds, users, client });
-            await interaction.update(panel).catch(() => {});
+            await interaction.editReply(panel).catch(() => {});
             return;
         }
     }
@@ -433,22 +484,24 @@ async function handleButton(interaction, client) {
         }
 
         if (customId === 'lyricflow_bp_btn_reset') {
-            await interaction.deferReply({ flags: [MessageFlags.Ephemeral] }).catch(() => {});
+            const deferred = await interaction.deferReply({ flags: [MessageFlags.Ephemeral] }).then(() => true).catch(() => false);
+            if (!deferred) return;
             await updateBotGuildProfile(client, interaction.guildId, { avatarUrl: null, bannerUrl: null, bio: null });
-            const panel = buildBotProfilePanel({
+            const panel = await buildBotProfilePanel({
                 guild: interaction.guild,
                 client,
                 isPremium: isGuildPremium,
                 isOwner: isBotOwner,
             });
-            await interaction.message.edit(panel).catch(() => {});
+            await interaction.message?.edit(panel).catch(() => {});
             return interaction.editReply(v2Reply(`${Emoji.CHECK} Reset bot server profile to defaults.`, Colors.SUCCESS)).catch(() => {});
         }
     }
 
     if (customId.startsWith('lyricflow_botpanel_')) {
         const targetTab = customId.replace('lyricflow_botpanel_', '');
-        await interaction.deferUpdate().catch(() => {});
+        const deferred = await interaction.deferUpdate().then(() => true).catch(() => false);
+        if (!deferred) return;
         const panel = await buildBotPanel({
             client,
             activeTab: targetTab,
@@ -474,7 +527,8 @@ async function handleButton(interaction, client) {
 
     if (customId.startsWith('lyricflow_node_tab_')) {
         const targetTab = customId.replace('lyricflow_node_tab_', '');
-        await interaction.deferUpdate().catch(() => {});
+        const deferred = await interaction.deferUpdate().then(() => true).catch(() => false);
+        if (!deferred) return;
         const panel = await buildLavalinkPanel({ client, activeTab: targetTab });
         await interaction.editReply({
             ...panel,
@@ -489,7 +543,11 @@ async function handleButton(interaction, client) {
         return;
     }
 
-    if (interaction.guild) {
+    const isQueueViewAction = customId === ButtonIds.QUEUE
+        || customId.startsWith(ButtonIds.QUEUE_PREV)
+        || customId.startsWith(ButtonIds.QUEUE_NEXT);
+
+    if (interaction.guild && !isQueueViewAction) {
         const voiceCheck = checkSameChannel(interaction.member, interaction.guild);
         if (!voiceCheck.valid) {
             return interaction.reply({
@@ -500,7 +558,7 @@ async function handleButton(interaction, client) {
     }
 
     const queue = client.music.getQueue(interaction.guildId);
-    if (!queue) {
+    if (!queue || (!queue.current && !isQueueViewAction)) {
         return interaction.reply({
             ...v2Reply(`${Emoji.CROSS} Nothing is playing right now.`, Colors.ERROR),
             flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
@@ -509,43 +567,52 @@ async function handleButton(interaction, client) {
 
     try {
         switch (customId) {
-            case ButtonIds.PAUSE_RESUME:
+            case ButtonIds.PAUSE_RESUME: {
+                const deferred = await interaction.deferUpdate().then(() => true).catch(() => false);
+                if (!deferred) return;
                 if (queue.paused) {
                     await queue.resume();
                 } else {
                     await queue.pause();
                 }
-                await interaction.deferUpdate();
-                await updateNowPlayingPanel(interaction, queue, client);
                 break;
+            }
 
-            case ButtonIds.PAUSE:
+            case ButtonIds.PAUSE: {
+                const deferred = await interaction.deferUpdate().then(() => true).catch(() => false);
+                if (!deferred) return;
                 await queue.pause();
-                await interaction.deferUpdate();
-                await updateNowPlayingPanel(interaction, queue, client);
                 break;
+            }
 
-            case ButtonIds.RESUME:
+            case ButtonIds.RESUME: {
+                const deferred = await interaction.deferUpdate().then(() => true).catch(() => false);
+                if (!deferred) return;
                 await queue.resume();
-                await interaction.deferUpdate();
-                await updateNowPlayingPanel(interaction, queue, client);
                 break;
+            }
 
-            case ButtonIds.SKIP:
-                await interaction.deferUpdate();
+            case ButtonIds.SKIP: {
+                const deferred = await interaction.deferUpdate().then(() => true).catch(() => false);
+                if (!deferred) return;
                 await queue.skip();
                 break;
+            }
 
-            case ButtonIds.PREVIOUS:
+            case ButtonIds.PREVIOUS: {
+                const deferred = await interaction.deferUpdate().then(() => true).catch(() => false);
+                if (!deferred) return;
                 if (queue.previous) {
                     await queue.previousTrack();
                 } else if (queue.current) {
                     await queue.seek(0);
                 }
-                await interaction.deferUpdate();
                 break;
+            }
 
-            case ButtonIds.STOP:
+            case ButtonIds.STOP: {
+                const deferred = await interaction.deferReply().then(() => true).catch(() => false);
+                if (!deferred) return;
                 await queue.deleteNowPlayingMessage();
                 await queue.stop();
                 await client.music.destroyPlayer(interaction.guildId);
@@ -554,41 +621,32 @@ async function handleButton(interaction, client) {
                     `Stopped music playback, cleared the queue, and disconnected from voice.\n` +
                     `-# Use \`-play <song>\` or \`/play\` to start playing music again!`
                 );
-                await interaction.reply({
-                    ...stopMsgPayload,
-                    flags: [MessageFlags.IsComponentsV2],
-                }).catch(() => {});
+                await interaction.editReply(stopMsgPayload).catch(() => {});
                 break;
+            }
 
             case ButtonIds.LOOP: {
-                // Open ephemeral menu to select loop mode
                 const loopContainer = new ContainerBuilder();
                 loopContainer.addTextDisplayComponents(
                     new TextDisplayBuilder().setContent(`## 🔁 Loop Mode Selection\nSelect a loop mode for the player:`)
                 );
+                const loopOpts = [
+                    { label: 'Loop Off', value: 'off', emo: safeEmoji(Emoji.LOOP_OFF), desc: 'Disable looping', def: queue.loop === 'off' },
+                    { label: 'Loop Current Track', value: 'track', emo: safeEmoji(Emoji.LOOP_TRACK), desc: 'Repeatedly play current track', def: queue.loop === 'track' },
+                    { label: 'Loop Entire Queue', value: 'queue', emo: safeEmoji(Emoji.LOOP_QUEUE), desc: 'Loop the entire track queue', def: queue.loop === 'queue' },
+                ].map(item => {
+                    const opt = new StringSelectMenuOptionBuilder()
+                        .setLabel(item.label)
+                        .setValue(item.value)
+                        .setDescription(item.desc)
+                        .setDefault(item.def);
+                    if (item.emo) opt.setEmoji(item.emo);
+                    return opt;
+                });
                 const loopSelect = new StringSelectMenuBuilder()
                     .setCustomId(ButtonIds.LOOP_SELECT)
                     .setPlaceholder('🔁 Select Loop Mode...')
-                    .addOptions(
-                        new StringSelectMenuOptionBuilder()
-                            .setLabel('Loop Off')
-                            .setValue('off')
-                            .setEmoji(Emoji.LOOP_OFF)
-                            .setDescription('Disable looping')
-                            .setDefault(queue.loop === 'off'),
-                        new StringSelectMenuOptionBuilder()
-                            .setLabel('Loop Current Track')
-                            .setValue('track')
-                            .setEmoji(Emoji.LOOP_TRACK)
-                            .setDescription('Repeatedly play current track')
-                            .setDefault(queue.loop === 'track'),
-                        new StringSelectMenuOptionBuilder()
-                            .setLabel('Loop Entire Queue')
-                            .setValue('queue')
-                            .setEmoji(Emoji.LOOP_QUEUE)
-                            .setDescription('Loop the entire track queue')
-                            .setDefault(queue.loop === 'queue')
-                    );
+                    .addOptions(...loopOpts);
                 loopContainer.addActionRowComponents(new ActionRowBuilder().addComponents(loopSelect));
                 await interaction.reply({
                     components: [loopContainer],
@@ -605,49 +663,55 @@ async function handleButton(interaction, client) {
                 });
                 break;
 
-            case ButtonIds.VOL_UP:
+            case ButtonIds.VOL_UP: {
+                const deferred = await interaction.deferUpdate().then(() => true).catch(() => false);
+                if (!deferred) return;
                 await queue.setVolume(Math.min(queue.volume + 10, 150));
-                await interaction.deferUpdate();
-                await updateNowPlayingPanel(interaction, queue, client);
                 break;
+            }
 
-            case ButtonIds.VOL_DOWN:
+            case ButtonIds.VOL_DOWN: {
+                const deferred = await interaction.deferUpdate().then(() => true).catch(() => false);
+                if (!deferred) return;
                 await queue.setVolume(Math.max(queue.volume - 10, 0));
-                await interaction.deferUpdate();
-                await updateNowPlayingPanel(interaction, queue, client);
                 break;
+            }
 
             case ButtonIds.AUTOPLAY: {
+                const deferred = await interaction.deferReply({ flags: MessageFlags.Ephemeral }).then(() => true).catch(() => false);
+                if (!deferred) return;
                 const state = queue.toggleAutoplay();
                 await client.guildSettings.set(interaction.guildId, 'autoplay', state ? 1 : 0);
-                await interaction.reply({
-                    ...v2Reply(`${state ? Emoji.CHECK : Emoji.CROSS} Autoplay is now **${state ? 'enabled' : 'disabled'}**.`, state ? Colors.SUCCESS : Colors.PRIMARY),
-                    flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
-                }).catch(() => {});
-                await updateNowPlayingPanel(interaction, queue, client);
+                await interaction.editReply(v2Reply(`${state ? Emoji.CHECK : Emoji.CROSS} Autoplay is now **${state ? 'enabled' : 'disabled'}**.`, state ? Colors.SUCCESS : Colors.PRIMARY)).catch(() => {});
                 break;
             }
 
             case ButtonIds.QUEUE: {
+                const deferred = await interaction.deferReply({ flags: MessageFlags.Ephemeral }).then(() => true).catch(() => false);
+                if (!deferred) return;
                 const queuePanel = await buildQueuePanel(queue);
-                await interaction.reply({
+                await interaction.editReply({
                     ...queuePanel,
-                    flags: [...(queuePanel.flags || []), MessageFlags.Ephemeral],
-                });
+                    attachments: [],
+                }).catch(() => {});
                 break;
             }
 
             default:
                 if (customId.startsWith(ButtonIds.QUEUE_PREV)) {
-                    const currentPage = parseInt(customId.split('_').pop());
-                    const panel = await buildQueuePanel(queue, currentPage - 1);
-                    await interaction.update(panel);
+                    const deferred = await interaction.deferUpdate().then(() => true).catch(() => false);
+                    if (!deferred) return;
+                    const currentPage = parseInt(customId.split('_').pop()) || 1;
+                    const panel = await buildQueuePanel(queue, Math.max(1, currentPage - 1));
+                    await interaction.editReply({ ...panel, attachments: [] }).catch(() => {});
                 } else if (customId.startsWith(ButtonIds.QUEUE_NEXT)) {
-                    const currentPage = parseInt(customId.split('_').pop());
+                    const deferred = await interaction.deferUpdate().then(() => true).catch(() => false);
+                    if (!deferred) return;
+                    const currentPage = parseInt(customId.split('_').pop()) || 1;
                     const panel = await buildQueuePanel(queue, currentPage + 1);
-                    await interaction.update(panel);
+                    await interaction.editReply({ ...panel, attachments: [] }).catch(() => {});
                 } else {
-                    await interaction.deferUpdate();
+                    await interaction.deferUpdate().catch(() => {});
                 }
                 break;
         }
@@ -663,6 +727,8 @@ async function handleButton(interaction, client) {
 }
 
 async function handleSelectMenu(interaction, client) {
+    if (client.errorHandler?.isDuplicate(interaction.id)) return;
+
     if (interaction.customId === 'jtc_settings_select_toggle_feature') {
         const isServerOwner = interaction.guild?.ownerId === interaction.user.id;
         const isBotOwner = isOwner(interaction.user.id);
@@ -679,6 +745,12 @@ async function handleSelectMenu(interaction, client) {
 
         const feature = interaction.values[0];
         const currentConfig = client.tempVoice.getConfig(interaction.guildId) || {};
+        if (!currentConfig.channel_id) {
+            return interaction.reply({
+                ...v2Reply(`${Emoji.CROSS} Please configure a Join to Create trigger channel first.`, Colors.ERROR),
+                flags: [MessageFlags.IsComponentsV2, MessageFlags.Ephemeral],
+            }).catch(() => {});
+        }
         const keyMap = {
             hiding: 'feature_hiding',
             locking: 'feature_locking',
@@ -688,11 +760,13 @@ async function handleSelectMenu(interaction, client) {
         };
         const dbKey = keyMap[feature];
         if (dbKey) {
+            const deferred = await interaction.deferUpdate().then(() => true).catch(() => false);
+            if (!deferred) return;
             const currentVal = currentConfig[dbKey] ?? 1;
             const newVal = currentVal === 0 ? 1 : 0;
-            const updatedConfig = client.tempVoice.saveConfig(interaction.guildId, { [dbKey]: newVal });
+            const updatedConfig = await client.tempVoice.saveConfig(interaction.guildId, { [dbKey]: newVal });
             const panel = buildTempVoiceSettingsPanel({ guild: interaction.guild, config: updatedConfig });
-            return interaction.update(panel).catch(() => {});
+            return interaction.editReply(panel).catch(() => {});
         }
     }
 
@@ -723,20 +797,37 @@ async function handleSelectMenu(interaction, client) {
         }
         const selectedId = interaction.values[0];
         if (interaction.customId === 'jtc_setup_select_channel') {
-            client.tempVoice.saveConfig(interaction.guildId, { channel_id: selectedId });
-            const config = client.tempVoice.getConfig(interaction.guildId);
+            const deferred = await interaction.deferUpdate().then(() => true).catch(() => false);
+            if (!deferred) return;
+            const config = await client.tempVoice.saveConfig(interaction.guildId, { channel_id: selectedId });
             const panel = buildTempVoiceSetupPanel({ guild: interaction.guild, config });
-            return interaction.update(panel);
+            return interaction.editReply(panel).catch(() => {});
         }
         if (interaction.customId === 'jtc_setup_select_category') {
-            client.tempVoice.saveConfig(interaction.guildId, { category_id: selectedId });
-            const config = client.tempVoice.getConfig(interaction.guildId);
+            const current = client.tempVoice.getConfig(interaction.guildId);
+            if (!current?.channel_id) {
+                return interaction.reply({
+                    ...v2Reply(`${Emoji.CROSS} Please select a Join to Create trigger channel first.`, Colors.ERROR),
+                    flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+                }).catch(() => {});
+            }
+            const deferred = await interaction.deferUpdate().then(() => true).catch(() => false);
+            if (!deferred) return;
+            const config = await client.tempVoice.saveConfig(interaction.guildId, { category_id: selectedId });
             const panel = buildTempVoiceSetupPanel({ guild: interaction.guild, config });
-            return interaction.update(panel);
+            return interaction.editReply(panel).catch(() => {});
         }
         if (interaction.customId === 'jtc_setup_select_control_channel') {
-            client.tempVoice.saveConfig(interaction.guildId, { control_channel_id: selectedId });
-            const config = client.tempVoice.getConfig(interaction.guildId);
+            const current = client.tempVoice.getConfig(interaction.guildId);
+            if (!current?.channel_id) {
+                return interaction.reply({
+                    ...v2Reply(`${Emoji.CROSS} Please select a Join to Create trigger channel first.`, Colors.ERROR),
+                    flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+                }).catch(() => {});
+            }
+            const deferred = await interaction.deferUpdate().then(() => true).catch(() => false);
+            if (!deferred) return;
+            const config = await client.tempVoice.saveConfig(interaction.guildId, { control_channel_id: selectedId });
 
             const targetTextChannel = interaction.guild.channels.cache.get(selectedId);
             if (targetTextChannel) {
@@ -745,7 +836,7 @@ async function handleSelectMenu(interaction, client) {
             }
 
             const panel = buildTempVoiceSetupPanel({ guild: interaction.guild, config });
-            return interaction.update(panel);
+            return interaction.editReply(panel).catch(() => {});
         }
     }
 
@@ -772,47 +863,43 @@ async function handleSelectMenu(interaction, client) {
             });
         }
 
+        const deferred = await interaction.deferReply({ flags: MessageFlags.Ephemeral }).then(() => true).catch(() => false);
+        if (!deferred) return;
+
         const action = interaction.customId.replace('jtc_select_', '');
         const targetId = interaction.values[0];
+        const jtcConfig = client.tempVoice.getConfig(interaction.guildId);
 
         try {
             switch (action) {
                 case 'privacy': {
                     if (targetId === 'lock') {
+                        if (jtcConfig?.feature_locking === 0) return interaction.editReply(v2Reply(`${Emoji.CROSS} Locking is disabled in server JTC settings.`, Colors.ERROR));
                         await voiceChannel.permissionOverwrites.edit(interaction.guild.id, { Connect: false });
-                        client.tempVoice.updateChannel(voiceChannel.id, { is_locked: true });
+                        await client.tempVoice.updateChannel(voiceChannel.id, { is_locked: true });
                         await TempVoiceHandler._updateControlPanel(voiceChannel, client);
-                        return interaction.reply({
-                            ...v2Reply(`${Emoji.JTC_LOCK || '🔒'} Channel is now **Locked**!`),
-                            flags: [MessageFlags.IsComponentsV2, MessageFlags.Ephemeral],
-                        });
+                        return interaction.editReply(v2Reply(`${Emoji.JTC_LOCK || '🔒'} Channel is now **Locked**!`, Colors.SUCCESS));
                     }
                     if (targetId === 'unlock') {
-                        await voiceChannel.permissionOverwrites.edit(interaction.guild.id, { Connect: true });
-                        client.tempVoice.updateChannel(voiceChannel.id, { is_locked: false });
+                        if (jtcConfig?.feature_locking === 0) return interaction.editReply(v2Reply(`${Emoji.CROSS} Locking is disabled in server JTC settings.`, Colors.ERROR));
+                        await voiceChannel.permissionOverwrites.edit(interaction.guild.id, { Connect: null });
+                        await client.tempVoice.updateChannel(voiceChannel.id, { is_locked: false });
                         await TempVoiceHandler._updateControlPanel(voiceChannel, client);
-                        return interaction.reply({
-                            ...v2Reply(`${Emoji.JTC_UNLOCK || '🔓'} Channel is now **Unlocked**!`),
-                            flags: [MessageFlags.IsComponentsV2, MessageFlags.Ephemeral],
-                        });
+                        return interaction.editReply(v2Reply(`${Emoji.JTC_UNLOCK || '🔓'} Channel is now **Unlocked**!`, Colors.SUCCESS));
                     }
                     if (targetId === 'hide') {
+                        if (jtcConfig?.feature_hiding === 0) return interaction.editReply(v2Reply(`${Emoji.CROSS} Hiding is disabled in server JTC settings.`, Colors.ERROR));
                         await voiceChannel.permissionOverwrites.edit(interaction.guild.id, { ViewChannel: false });
-                        client.tempVoice.updateChannel(voiceChannel.id, { is_hidden: true });
+                        await client.tempVoice.updateChannel(voiceChannel.id, { is_hidden: true });
                         await TempVoiceHandler._updateControlPanel(voiceChannel, client);
-                        return interaction.reply({
-                            ...v2Reply(`${Emoji.JTC_HIDE || '👁️‍🗨️'} Channel is now **Hidden**!`),
-                            flags: [MessageFlags.IsComponentsV2, MessageFlags.Ephemeral],
-                        });
+                        return interaction.editReply(v2Reply(`${Emoji.JTC_HIDE || '👁️‍🗨️'} Channel is now **Hidden**!`, Colors.SUCCESS));
                     }
                     if (targetId === 'unhide') {
-                        await voiceChannel.permissionOverwrites.edit(interaction.guild.id, { ViewChannel: true });
-                        client.tempVoice.updateChannel(voiceChannel.id, { is_hidden: false });
+                        if (jtcConfig?.feature_hiding === 0) return interaction.editReply(v2Reply(`${Emoji.CROSS} Hiding is disabled in server JTC settings.`, Colors.ERROR));
+                        await voiceChannel.permissionOverwrites.edit(interaction.guild.id, { ViewChannel: null });
+                        await client.tempVoice.updateChannel(voiceChannel.id, { is_hidden: false });
                         await TempVoiceHandler._updateControlPanel(voiceChannel, client);
-                        return interaction.reply({
-                            ...v2Reply(`${Emoji.JTC_UNHIDE || '👁️'} Channel is now **Visible**!`),
-                            flags: [MessageFlags.IsComponentsV2, MessageFlags.Ephemeral],
-                        });
+                        return interaction.editReply(v2Reply(`${Emoji.JTC_UNHIDE || '👁️'} Channel is now **Visible**!`, Colors.SUCCESS));
                     }
                     break;
                 }
@@ -820,110 +907,99 @@ async function handleSelectMenu(interaction, client) {
                     await voiceChannel.permissionOverwrites.edit(targetId, { Connect: true, Speak: true, ViewChannel: true });
                     const trusted = new Set(channelData.trusted_users || []);
                     trusted.add(targetId);
-                    client.tempVoice.updateChannel(voiceChannel.id, { trusted_users: Array.from(trusted) });
+                    await client.tempVoice.updateChannel(voiceChannel.id, { trusted_users: Array.from(trusted) });
                     await TempVoiceHandler._updateControlPanel(voiceChannel, client);
-                    return interaction.reply({
-                        ...v2Reply(`${Emoji.JTC_TRUST || '🛡️'} Granted trusted access to <@${targetId}>!`, Colors.SUCCESS),
-                        flags: [MessageFlags.IsComponentsV2, MessageFlags.Ephemeral],
-                    });
+                    return interaction.editReply(v2Reply(`${Emoji.JTC_TRUST || '🛡️'} Granted trusted access to <@${targetId}>!`, Colors.SUCCESS));
                 }
 
                 case 'untrust': {
-                    await voiceChannel.permissionOverwrites.delete(targetId).catch(() => {});
+                    await voiceChannel.permissionOverwrites.edit(targetId, { Connect: null, Speak: null }).catch(() => {});
                     const trusted = new Set(channelData.trusted_users || []);
                     trusted.delete(targetId);
-                    client.tempVoice.updateChannel(voiceChannel.id, { trusted_users: Array.from(trusted) });
+                    await client.tempVoice.updateChannel(voiceChannel.id, { trusted_users: Array.from(trusted) });
                     await TempVoiceHandler._updateControlPanel(voiceChannel, client);
-                    return interaction.reply({
-                        ...v2Reply(`${Emoji.JTC_UNTRUST || '🚫'} Revoked trusted status from <@${targetId}>.`),
-                        flags: [MessageFlags.IsComponentsV2, MessageFlags.Ephemeral],
-                    });
+                    return interaction.editReply(v2Reply(`${Emoji.JTC_UNTRUST || '🚫'} Revoked trusted status from <@${targetId}>.`));
                 }
 
                 case 'invite': {
                     const targetUser = await client.users.fetch(targetId).catch(() => null);
-                    if (targetUser) {
-                        const invite = await voiceChannel.createInvite({ maxAge: 3600, maxUses: 1 }).catch(() => null);
-                        if (invite) {
-                            await targetUser.send(v2Reply(`✉️ **Voice Channel Invite**\n${member.user.tag} invited you to join their temporary voice channel: ${invite.url}`)).catch(() => {});
-                        }
+                    if (!targetUser || targetUser.bot) {
+                        return interaction.editReply(v2Reply(`${Emoji.CROSS} Cannot invite bots or unknown users.`, Colors.ERROR));
                     }
-                    return interaction.reply({
-                        ...v2Reply(`${Emoji.JTC_INVITE || '✉️'} Invite sent to <@${targetId}>!`),
-                        flags: [MessageFlags.IsComponentsV2, MessageFlags.Ephemeral],
-                    });
+                    const invite = await voiceChannel.createInvite({ maxAge: 3600, maxUses: 1 }).catch(() => null);
+                    if (!invite) {
+                        return interaction.editReply(v2Reply(`${Emoji.CROSS} Could not create channel invite (check permissions).`, Colors.ERROR));
+                    }
+                    const sent = await targetUser.send(v2Reply(`✉️ **Voice Channel Invite**\n${member.user.tag} invited you to join their temporary voice channel: ${invite.url}`)).catch(() => null);
+                    if (!sent) {
+                        return interaction.editReply(v2Reply(`${Emoji.WARNING} Could not DM <@${targetId}> (DMs disabled). Share this invite link: ${invite.url}`, Colors.WARNING));
+                    }
+                    return interaction.editReply(v2Reply(`${Emoji.JTC_INVITE || '✉️'} Invite sent to <@${targetId}>!`, Colors.SUCCESS));
                 }
 
                 case 'kick': {
-                    const targetMember = voiceChannel.members.get(targetId);
-                    if (!targetMember) {
-                        return interaction.reply({
-                            ...v2Reply(`${Emoji.CROSS} That member is not currently in your voice channel.`, Colors.ERROR),
-                            flags: [MessageFlags.IsComponentsV2, MessageFlags.Ephemeral],
-                        });
+                    if (targetId === member.id || targetId === channelData.owner_id) {
+                        return interaction.editReply(v2Reply(`${Emoji.CROSS} You cannot kick yourself or the channel owner.`, Colors.ERROR));
+                    }
+                    const targetMember = await interaction.guild.members.fetch(targetId).catch(() => null);
+                    if (!targetMember || targetMember.voice?.channelId !== voiceChannel.id) {
+                        return interaction.editReply(v2Reply(`${Emoji.CROSS} That member is not currently in your voice channel.`, Colors.ERROR));
                     }
                     await targetMember.voice.disconnect('Kicked by channel owner');
-                    return interaction.reply({
-                        ...v2Reply(`${Emoji.JTC_KICK || '👢'} Kicked <@${targetId}> from the voice channel.`),
-                        flags: [MessageFlags.IsComponentsV2, MessageFlags.Ephemeral],
-                    });
+                    return interaction.editReply(v2Reply(`${Emoji.JTC_KICK || '👢'} Kicked <@${targetId}> from the voice channel.`));
                 }
 
                 case 'region': {
                     const rtcRegion = targetId === 'null' ? null : targetId;
-                    await voiceChannel.setRTCRegion(rtcRegion).catch(() => {});
-                    return interaction.reply({
-                        ...v2Reply(`${Emoji.JTC_REGION || '🌐'} Set Voice Region to **${rtcRegion || 'Automatic'}**!`),
-                        flags: [MessageFlags.IsComponentsV2, MessageFlags.Ephemeral],
-                    });
+                    await voiceChannel.setRTCRegion(rtcRegion);
+                    return interaction.editReply(v2Reply(`${Emoji.JTC_REGION || '🌐'} Set Voice Region to **${rtcRegion || 'Automatic'}**!`, Colors.SUCCESS));
                 }
 
                 case 'block': {
+                    if (targetId === member.id || targetId === channelData.owner_id) {
+                        return interaction.editReply(v2Reply(`${Emoji.CROSS} You cannot block yourself or the channel owner.`, Colors.ERROR));
+                    }
                     await voiceChannel.permissionOverwrites.edit(targetId, { Connect: false, ViewChannel: false });
-                    const targetMember = voiceChannel.members.get(targetId);
-                    if (targetMember) {
+                    const targetMember = await interaction.guild.members.fetch(targetId).catch(() => null);
+                    if (targetMember?.voice?.channelId === voiceChannel.id) {
                         await targetMember.voice.disconnect('Blocked by channel owner').catch(() => {});
                     }
                     const blocked = new Set(channelData.blocked_users || []);
                     blocked.add(targetId);
-                    client.tempVoice.updateChannel(voiceChannel.id, { blocked_users: Array.from(blocked) });
+                    await client.tempVoice.updateChannel(voiceChannel.id, { blocked_users: Array.from(blocked) });
                     await TempVoiceHandler._updateControlPanel(voiceChannel, client);
-                    return interaction.reply({
-                        ...v2Reply(`${Emoji.JTC_BLOCK || '⛔'} Blocked <@${targetId}> from accessing this voice channel!`, Colors.ERROR),
-                        flags: [MessageFlags.IsComponentsV2, MessageFlags.Ephemeral],
-                    });
+                    return interaction.editReply(v2Reply(`${Emoji.JTC_BLOCK || '⛔'} Blocked <@${targetId}> from accessing this voice channel!`, Colors.ERROR));
                 }
 
                 case 'unblock': {
-                    await voiceChannel.permissionOverwrites.delete(targetId).catch(() => {});
+                    await voiceChannel.permissionOverwrites.edit(targetId, { Connect: null, ViewChannel: null }).catch(() => {});
                     const blocked = new Set(channelData.blocked_users || []);
                     blocked.delete(targetId);
-                    client.tempVoice.updateChannel(voiceChannel.id, { blocked_users: Array.from(blocked) });
+                    await client.tempVoice.updateChannel(voiceChannel.id, { blocked_users: Array.from(blocked) });
                     await TempVoiceHandler._updateControlPanel(voiceChannel, client);
-                    return interaction.reply({
-                        ...v2Reply(`${Emoji.JTC_UNBLOCK || '✅'} Unblocked <@${targetId}>.`),
-                        flags: [MessageFlags.IsComponentsV2, MessageFlags.Ephemeral],
-                    });
+                    return interaction.editReply(v2Reply(`${Emoji.JTC_UNBLOCK || '✅'} Unblocked <@${targetId}>.`, Colors.SUCCESS));
                 }
 
                 case 'transfer': {
-                    client.tempVoice.updateChannel(voiceChannel.id, { owner_id: targetId });
+                    if (jtcConfig?.feature_transfer === 0) return interaction.editReply(v2Reply(`${Emoji.CROSS} Transfer is disabled in server JTC settings.`, Colors.ERROR));
+                    const targetMember = await interaction.guild.members.fetch(targetId).catch(() => null);
+                    if (!targetMember || targetMember.user.bot) {
+                        return interaction.editReply(v2Reply(`${Emoji.CROSS} Cannot transfer channel ownership to a bot or invalid member.`, Colors.ERROR));
+                    }
+                    if (channelData.owner_id && channelData.owner_id !== targetId) {
+                        await voiceChannel.permissionOverwrites.delete(channelData.owner_id).catch(() => {});
+                    }
+                    await client.tempVoice.updateChannel(voiceChannel.id, { owner_id: targetId });
                     await voiceChannel.permissionOverwrites.edit(targetId, {
                         ViewChannel: true, Connect: true, Speak: true, ManageChannels: true, MoveMembers: true, MuteMembers: true, DeafenMembers: true,
                     });
                     await TempVoiceHandler._updateControlPanel(voiceChannel, client);
-                    return interaction.reply({
-                        ...v2Reply(`${Emoji.JTC_TRANSFER || '🔄'} **Ownership Transferred!** <@${targetId}> is now the owner of this temporary voice channel.`, Colors.SUCCESS),
-                        flags: [MessageFlags.IsComponentsV2],
-                    });
+                    return interaction.editReply(v2Reply(`${Emoji.JTC_TRANSFER || '🔄'} **Ownership Transferred!** <@${targetId}> is now the owner of this temporary voice channel.`, Colors.SUCCESS));
                 }
             }
         } catch (err) {
             Logger.error(`Error in JTC select menu ${action}`, err);
-            return interaction.reply({
-                ...v2Reply(`${Emoji.CROSS} Failed to execute menu action: ${err.message}`, Colors.ERROR),
-                flags: [MessageFlags.IsComponentsV2, MessageFlags.Ephemeral],
-            });
+            return interaction.editReply(v2Reply(`${Emoji.CROSS} Failed to execute menu action: ${err.message}`, Colors.ERROR)).catch(() => {});
         }
     }
 
@@ -952,9 +1028,12 @@ async function handleSelectMenu(interaction, client) {
     }
 
     // Defer reply immediately to prevent Discord interaction 3-second timeout (Error 10062)
-    await interaction.deferReply({ flags: [MessageFlags.Ephemeral] }).catch(() => {});
+    const deferred = await interaction.deferReply({ flags: [MessageFlags.Ephemeral] }).then(() => true).catch(() => false);
+    if (!deferred) return;
 
-    if (interaction.guild) {
+    const isQueuePageSelect = interaction.customId === 'lyricflow_queue_page_select';
+
+    if (interaction.guild && !isQueuePageSelect) {
         const voiceCheck = checkSameChannel(interaction.member, interaction.guild);
         if (!voiceCheck.valid) {
             return interaction.editReply(v2Reply(voiceCheck.message, Colors.ERROR)).catch(() => {});
@@ -962,7 +1041,7 @@ async function handleSelectMenu(interaction, client) {
     }
 
     const queue = client.music.getQueue(interaction.guildId);
-    if (!queue) {
+    if (!queue || (!queue.current && !isQueuePageSelect)) {
         return interaction.editReply(v2Reply(`${Emoji.CROSS} Nothing is playing right now.`, Colors.ERROR)).catch(() => {});
     }
 
@@ -972,15 +1051,13 @@ async function handleSelectMenu(interaction, client) {
         if (interaction.customId === ButtonIds.LOOP_SELECT) {
             queue.setLoop(selectedValue);
             await interaction.editReply(v2Reply(`${Emoji.CHECK} Loop mode set to **${selectedValue}**`)).catch(() => {});
-            await updateNowPlayingPanel(interaction, queue, client);
             return;
         }
 
         if (interaction.customId === ButtonIds.AUTOPLAY_SELECT) {
-            queue.autoplay = (selectedValue === 'on');
-            await client.guildSettings.set(interaction.guildId, 'autoplay', queue.autoplay ? 1 : 0);
-            await interaction.editReply(v2Reply(`${queue.autoplay ? Emoji.CHECK : Emoji.CROSS} Autoplay is now **${queue.autoplay ? 'enabled' : 'disabled'}**`)).catch(() => {});
-            await updateNowPlayingPanel(interaction, queue, client);
+            const enabled = queue.setAutoplay(selectedValue === 'on');
+            await client.guildSettings.set(interaction.guildId, 'autoplay', enabled ? 1 : 0);
+            await interaction.editReply(v2Reply(`${enabled ? Emoji.CHECK : Emoji.CROSS} Autoplay is now **${enabled ? 'enabled' : 'disabled'}**`)).catch(() => {});
             return;
         }
 
@@ -995,7 +1072,10 @@ async function handleSelectMenu(interaction, client) {
                     return interaction.editReply(v2Reply(`${Emoji.CROSS} Unknown filter.`, Colors.ERROR)).catch(() => {});
                 }
 
-                await AudioFilters.apply(queue.player, selectedValue);
+                const applied = await AudioFilters.apply(queue.player, selectedValue);
+                if (!applied) {
+                    return interaction.editReply(v2Reply(`${Emoji.CROSS} Failed to apply filter.`, Colors.ERROR)).catch(() => {});
+                }
                 queue.activeFilter = selectedValue;
                 await interaction.editReply(v2Reply(`${Emoji.FILTER} Applied **${preset.name}** ${preset.emoji} filter!`, Colors.SUCCESS)).catch(() => {});
             }
@@ -1003,10 +1083,10 @@ async function handleSelectMenu(interaction, client) {
             return;
         }
 
-        if (interaction.customId === 'lyricflow_queue_page_select') {
+        if (isQueuePageSelect) {
             const targetPage = parseInt(selectedValue.split('_').pop()) || 1;
             const panel = await buildQueuePanel(queue, targetPage);
-            await interaction.message.edit(panel).catch(() => {});
+            await interaction.message?.edit({ ...panel, attachments: [] }).catch(() => {});
             await interaction.editReply(v2Reply(`${Emoji.CHECK} Jumped to Queue Page **${targetPage}**`)).catch(() => {});
             return;
         }
@@ -1040,31 +1120,52 @@ async function updateNowPlayingPanel(interaction, queue, client) {
 }
 
 async function handleModalSubmit(interaction, client) {
+    if (client.errorHandler?.isDuplicate(interaction.id)) return;
     const customId = interaction.customId;
 
     if (customId.startsWith('jtc_modal_')) {
-        await interaction.deferReply({ flags: [MessageFlags.Ephemeral] }).catch(() => {});
+        const deferred = await interaction.deferReply({ flags: [MessageFlags.Ephemeral] }).then(() => true).catch(() => false);
+        if (!deferred) return;
         const member = interaction.member;
 
-        if (customId === 'jtc_modal_setup_name') {
-            const newFormat = interaction.fields.getTextInputValue('format_input')?.trim();
-            client.tempVoice.saveConfig(interaction.guildId, { name_format: newFormat });
-            const config = client.tempVoice.getConfig(interaction.guildId);
-            const setupPanel = buildTempVoiceSetupPanel({ guild: interaction.guild, config });
-            await interaction.message.edit(setupPanel).catch(() => {});
-            return interaction.editReply(v2Reply(`${Emoji.CHECK || '✅'} Updated JTC default name format to: \`${newFormat}\``, Colors.SUCCESS));
-        }
+        if (customId === 'jtc_modal_setup_name' || customId === 'jtc_modal_setup_limit') {
+            const isServerOwner = interaction.guild?.ownerId === interaction.user.id;
+            const isBotOwner = isOwner(interaction.user.id);
+            const hasManagerPerms = interaction.member?.permissions.has('Administrator')
+                || interaction.member?.permissions.has('ManageChannels')
+                || interaction.member?.permissions.has('ManageGuild');
 
-        if (customId === 'jtc_modal_setup_limit') {
+            if (!isServerOwner && !hasManagerPerms && !isBotOwner) {
+                return interaction.editReply(v2Reply(`${Emoji.CROSS} Insufficient permissions to update Join to Create setup.`, Colors.ERROR)).catch(() => {});
+            }
+
+            const existingConfig = client.tempVoice.getConfig(interaction.guildId);
+            if (!existingConfig?.channel_id) {
+                return interaction.editReply(v2Reply(`${Emoji.CROSS} Please select a Join to Create trigger channel first.`, Colors.ERROR)).catch(() => {});
+            }
+
+            if (customId === 'jtc_modal_setup_name') {
+                const newFormat = interaction.fields.getTextInputValue('format_input')?.trim();
+                if (!newFormat) {
+                    return interaction.editReply(v2Reply(`${Emoji.CROSS} Name format cannot be empty.`, Colors.ERROR)).catch(() => {});
+                }
+                const config = await client.tempVoice.saveConfig(interaction.guildId, { name_format: newFormat });
+                const setupPanel = buildTempVoiceSetupPanel({ guild: interaction.guild, config });
+                await interaction.message?.edit(setupPanel).catch(() => {});
+                return interaction.editReply(v2Reply(`${Emoji.CHECK || '✅'} Updated JTC default name format to: \`${newFormat}\``, Colors.SUCCESS));
+            }
+
             const limitStr = interaction.fields.getTextInputValue('limit_input')?.trim();
-            const limit = parseInt(limitStr, 10);
-            if (isNaN(limit) || limit < 0 || limit > 99) {
+            if (!/^\d+$/.test(limitStr || '')) {
                 return interaction.editReply(v2Reply(`${Emoji.CROSS} Please enter a valid number between 0 and 99.`, Colors.ERROR));
             }
-            client.tempVoice.saveConfig(interaction.guildId, { default_limit: limit });
-            const config = client.tempVoice.getConfig(interaction.guildId);
-            const settingsPanel = buildTempVoiceSettingsPanel({ guild: interaction.guild, config });
-            await interaction.message.edit(settingsPanel).catch(() => {});
+            const limit = parseInt(limitStr, 10);
+            if (limit < 0 || limit > 99) {
+                return interaction.editReply(v2Reply(`${Emoji.CROSS} Please enter a valid number between 0 and 99.`, Colors.ERROR));
+            }
+            const config = await client.tempVoice.saveConfig(interaction.guildId, { default_limit: limit });
+            const setupPanel = buildTempVoiceSetupPanel({ guild: interaction.guild, config });
+            await interaction.message?.edit(setupPanel).catch(() => {});
             return interaction.editReply(v2Reply(`${Emoji.CHECK || '✅'} Set default user limit to: **${limit === 0 ? 'Unlimited (0)' : limit}**`, Colors.SUCCESS));
         }
 
@@ -1085,52 +1186,74 @@ async function handleModalSubmit(interaction, client) {
             if (!newName) {
                 return interaction.editReply(v2Reply(`${Emoji.CROSS} Channel name cannot be empty.`, Colors.ERROR));
             }
-            await voiceChannel.setName(newName).catch(() => {});
+            try {
+                await voiceChannel.setName(newName.slice(0, 100));
+            } catch (err) {
+                return interaction.editReply(v2Reply(`${Emoji.CROSS} Failed to rename channel: ${err?.message || 'Rate limited or missing permissions'}`, Colors.ERROR));
+            }
             await TempVoiceHandler._updateControlPanel(voiceChannel, client);
-            return interaction.editReply(v2Reply(`${Emoji.JTC_NAME || '✏️'} Renamed voice channel to: **${newName}**`));
+            return interaction.editReply(v2Reply(`${Emoji.JTC_NAME || '✏️'} Renamed voice channel to: **${newName}**`, Colors.SUCCESS));
         }
 
         if (customId === 'jtc_modal_limit') {
             const limitStr = interaction.fields.getTextInputValue('user_limit_input')?.trim();
-            const limit = parseInt(limitStr, 10);
-            if (isNaN(limit) || limit < 0 || limit > 99) {
+            if (!/^\d+$/.test(limitStr || '')) {
                 return interaction.editReply(v2Reply(`${Emoji.CROSS} Please enter a valid number between 0 and 99.`, Colors.ERROR));
             }
-            await voiceChannel.setUserLimit(limit).catch(() => {});
+            const limit = parseInt(limitStr, 10);
+            if (limit < 0 || limit > 99) {
+                return interaction.editReply(v2Reply(`${Emoji.CROSS} Please enter a valid number between 0 and 99.`, Colors.ERROR));
+            }
+            try {
+                await voiceChannel.setUserLimit(limit);
+            } catch (err) {
+                return interaction.editReply(v2Reply(`${Emoji.CROSS} Failed to set user limit: ${err?.message || 'Missing permissions'}`, Colors.ERROR));
+            }
             await TempVoiceHandler._updateControlPanel(voiceChannel, client);
-            return interaction.editReply(v2Reply(`${Emoji.JTC_LIMIT || '👥'} Set user limit to: **${limit === 0 ? 'Unlimited' : limit}**`));
+            return interaction.editReply(v2Reply(`${Emoji.JTC_LIMIT || '👥'} Set user limit to: **${limit === 0 ? 'Unlimited' : limit}**`, Colors.SUCCESS));
         }
     }
 
     if (!customId.startsWith('lyricflow_bp_modal_')) return;
 
-    await interaction.deferReply({ flags: [MessageFlags.Ephemeral] }).catch(() => {});
+    const deferred = await interaction.deferReply({ flags: [MessageFlags.Ephemeral] }).then(() => true).catch(() => false);
+    if (!deferred) return;
 
     const isBotOwner = isOwner(interaction.user.id);
     const isGuildPremium = client.premium ? client.premium.isPremium(interaction.guildId) : false;
+
+    if (!isBotOwner) {
+        const permCheck = checkProfileEditPermission(interaction.member, interaction.guild);
+        if (!permCheck.valid) {
+            return interaction.editReply(v2Reply(`${Emoji.CROSS} ${permCheck.message}`, Colors.ERROR)).catch(() => {});
+        }
+        if (!isGuildPremium) {
+            return interaction.editReply(v2Reply(`${Emoji.CROSS} Customizing bot profile requires **LyricFlow Premium**.`, Colors.ERROR)).catch(() => {});
+        }
+    }
 
     try {
         if (customId === 'lyricflow_bp_modal_avatar') {
             const url = interaction.fields.getTextInputValue('url_input');
             await updateBotGuildProfile(client, interaction.guildId, { avatarUrl: url });
-            const panel = buildBotProfilePanel({ guild: interaction.guild, client, isPremium: isGuildPremium, isOwner: isBotOwner });
-            await interaction.message.edit(panel).catch(() => {});
+            const panel = await buildBotProfilePanel({ guild: interaction.guild, client, isPremium: isGuildPremium, isOwner: isBotOwner });
+            await interaction.message?.edit(panel).catch(() => {});
             return interaction.editReply(v2Reply(`${Emoji.CHECK} **Server Avatar Updated!** Bot avatar successfully updated for this server.`, Colors.SUCCESS)).catch(() => {});
         }
 
         if (customId === 'lyricflow_bp_modal_banner') {
             const url = interaction.fields.getTextInputValue('url_input');
             await updateBotGuildProfile(client, interaction.guildId, { bannerUrl: url });
-            const panel = buildBotProfilePanel({ guild: interaction.guild, client, isPremium: isGuildPremium, isOwner: isBotOwner });
-            await interaction.message.edit(panel).catch(() => {});
+            const panel = await buildBotProfilePanel({ guild: interaction.guild, client, isPremium: isGuildPremium, isOwner: isBotOwner });
+            await interaction.message?.edit(panel).catch(() => {});
             return interaction.editReply(v2Reply(`${Emoji.CHECK} **Server Banner Updated!** Bot banner successfully updated for this server.`, Colors.SUCCESS)).catch(() => {});
         }
 
         if (customId === 'lyricflow_bp_modal_bio') {
             const bioText = interaction.fields.getTextInputValue('bio_input');
             await updateBotGuildProfile(client, interaction.guildId, { bio: bioText });
-            const panel = buildBotProfilePanel({ guild: interaction.guild, client, isPremium: isGuildPremium, isOwner: isBotOwner });
-            await interaction.message.edit(panel).catch(() => {});
+            const panel = await buildBotProfilePanel({ guild: interaction.guild, client, isPremium: isGuildPremium, isOwner: isBotOwner });
+            await interaction.message?.edit(panel).catch(() => {});
             return interaction.editReply(v2Reply(`${Emoji.CHECK} **Server Bio Updated!**\n> ${bioText}`, Colors.SUCCESS)).catch(() => {});
         }
     } catch (err) {

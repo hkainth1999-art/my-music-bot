@@ -17,7 +17,7 @@ export default {
         if (!check.valid) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} ${check.message}`, Colors.ERROR), flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral });
 
         const queue = client.music.getQueue(interaction.guildId);
-        if (!queue || queue.size === 0) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} The queue is empty.`, Colors.ERROR), flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral });
+        if (!queue || queue.size < 2) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} Need at least **2** tracks in the queue to shuffle.`, Colors.ERROR), flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral });
 
         queue.shuffle();
         await interaction.reply(v2Reply(`${Emoji.SHUFFLE} Shuffled **${queue.size}** tracks in the queue.`));
@@ -28,7 +28,7 @@ export default {
         if (!check.valid) return message.reply(v2Reply(`${Emoji.CROSS} ${check.message}`, Colors.ERROR));
 
         const queue = client.music.getQueue(message.guild.id);
-        if (!queue || queue.size === 0) return message.reply(v2Reply(`${Emoji.CROSS} The queue is empty.`, Colors.ERROR));
+        if (!queue || queue.size < 2) return message.reply(v2Reply(`${Emoji.CROSS} Need at least **2** tracks in the queue to shuffle.`, Colors.ERROR));
 
         queue.shuffle();
         await message.reply(v2Reply(`${Emoji.SHUFFLE} Shuffled **${queue.size}** tracks in the queue.`));

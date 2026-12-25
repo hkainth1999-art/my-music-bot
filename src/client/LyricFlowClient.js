@@ -40,7 +40,7 @@ class LyricFlowClient extends Client {
                 ReactionManager: 0,
                 GuildMemberManager: {
                     maxSize: 100,
-                    keepOverLimit: (member) => member.id === member.client.user.id,
+                    keepOverLimit: (member) => member.id === member.client.user?.id,
                 },
             }),
             sweepers: {
@@ -131,27 +131,42 @@ class LyricFlowClient extends Client {
         await this.login(process.env.DISCORD_TOKEN);
 
         // ─── Graceful Shutdown ──────────────────────────────────
-        process.on('SIGINT', () => this._shutdown());
-        process.on('SIGTERM', () => this._shutdown());
+        if (!this._shutdownHandlersRegistered) {
+            this._shutdownHandlersRegistered = true;
+            process.once('SIGINT', () => this._shutdown());
+            process.once('SIGTERM', () => this._shutdown());
+        }
     }
 
     /**
      * Graceful shutdown — cleanup resources
      */
     async _shutdown() {
+        if (this._isShuttingDown) return;
+        this._isShuttingDown = true;
+
         Logger.warn('Shutting down LyricFlow...');
 
-        // Destroy all players
-        for (const [guildId] of this.music.queues) {
-            await this.music.destroyPlayer(guildId);
+        try {
+            if (this._presenceInterval) {
+                clearInterval(this._presenceInterval);
+                this._presenceInterval = null;
+            }
+
+            if (this.music) {
+                for (const guildId of Array.from(this.music.queues.keys())) {
+                    await this.music.destroyPlayer(guildId).catch(() => {});
+                }
+                this.music.destroy?.();
+            }
+
+            this.antiSpam?.destroy?.();
+            this.errorHandler?.destroy?.();
+            await this.database?.close?.().catch(() => {});
+        } finally {
+            this.destroy();
+            process.exit(0);
         }
-
-        // Close database
-        await this.database.close();
-
-        // Destroy client
-        this.destroy();
-        process.exit(0);
     }
 }
 

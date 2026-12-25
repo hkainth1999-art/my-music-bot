@@ -2,16 +2,28 @@ import { Defaults } from '../utils/constants.js';
 import { GuildSettingsModel } from './models/index.js';
 import Logger from '../utils/logger.js';
 
+const ALLOWED_SETTING_KEYS = new Set([
+    'prefix',
+    'idle_timeout',
+    'mention_notifications',
+    'twenty_four_seven',
+    'autoplay',
+    'default_volume',
+]);
+
 class GuildSettings {
     constructor(database) {
         this.database = database;
         this._cache = new Map();
+        this._pendingFetches = new Set();
+        this._dirtyGuilds = new Set();
     }
 
     /** Preload guild settings into memory cache */
     async init() {
         try {
             const docs = await GuildSettingsModel.find().lean();
+            this._cache.clear();
             for (const doc of docs) {
                 this._cache.set(doc.guildId, this._formatDoc(doc.guildId, doc));
             }
@@ -45,16 +57,20 @@ class GuildSettings {
             return this._cache.get(guildId);
         }
 
-        // Return default settings while triggering background fetch/upsert if missing
+        // Return default settings while triggering background fetch if missing
         const defaultSettings = this._formatDoc(guildId, null);
         this._cache.set(guildId, defaultSettings);
 
-        // Async fetch/create in MongoDB
-        GuildSettingsModel.findOne({ guildId }).lean().then((doc) => {
-            if (doc) {
-                this._cache.set(guildId, this._formatDoc(guildId, doc));
-            }
-        }).catch(() => {});
+        if (!this._pendingFetches.has(guildId)) {
+            this._pendingFetches.add(guildId);
+            GuildSettingsModel.findOne({ guildId }).lean().then((doc) => {
+                if (doc && !this._dirtyGuilds.has(guildId)) {
+                    this._cache.set(guildId, this._formatDoc(guildId, doc));
+                }
+            }).catch(() => {}).finally(() => {
+                this._pendingFetches.delete(guildId);
+            });
+        }
 
         return defaultSettings;
     }
@@ -64,19 +80,23 @@ class GuildSettings {
      * @param {string} guildId
      * @param {string} key
      * @param {any} value
+     * @returns {Promise<boolean>}
      */
     async set(guildId, key, value) {
-        const current = this.get(guildId);
-        current[key] = value;
-        this._cache.set(guildId, current);
+        if (!guildId || !ALLOWED_SETTING_KEYS.has(key)) return false;
+
+        const previous = { ...this.get(guildId) };
+        const updated = { ...previous, [key]: value };
+        this._dirtyGuilds.add(guildId);
+        this._cache.set(guildId, updated);
 
         const mongoUpdate = {
-            prefix: current.prefix,
-            idleTimeout: current.idle_timeout,
-            mentionNotifications: current.mention_notifications,
-            twentyFourSeven: current.twenty_four_seven,
-            autoplay: current.autoplay,
-            defaultVolume: current.default_volume,
+            prefix: updated.prefix,
+            idleTimeout: updated.idle_timeout,
+            mentionNotifications: updated.mention_notifications,
+            twentyFourSeven: updated.twenty_four_seven,
+            autoplay: updated.autoplay,
+            defaultVolume: updated.default_volume,
         };
 
         try {
@@ -85,8 +105,12 @@ class GuildSettings {
                 { $set: mongoUpdate },
                 { upsert: true, new: true }
             );
+            return true;
         } catch (err) {
+            // Rollback cache on DB failure
+            this._cache.set(guildId, previous);
             Logger.error(`Failed to update GuildSettings for ${guildId}: ${err.message}`);
+            return false;
         }
     }
 

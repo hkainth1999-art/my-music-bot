@@ -11,11 +11,17 @@ import { Colors } from './constants.js';
  * @param {number} [color] - Accent color (defaults to PRIMARY)
  * @returns {{ components: Array, flags: number }}
  */
-export function v2Reply(content) {
+export function v2Reply(content, color = Colors.PRIMARY) {
     const container = new ContainerBuilder();
+    if (typeof color === 'number' && Number.isFinite(color)) {
+        container.setAccentColor(color);
+    }
+
+    const text = String(content ?? '').trim() || '\u200b';
+    const safeText = text.length > 4000 ? `${text.slice(0, 3997)}...` : text;
 
     container.addTextDisplayComponents(
-        new TextDisplayBuilder().setContent(content)
+        new TextDisplayBuilder().setContent(safeText)
     );
 
     return {
@@ -34,12 +40,12 @@ export function v2Reply(content) {
  */
 export async function v2ReplyCtx(ctx, isSlash, content, color = Colors.PRIMARY, ephemeral = false) {
     const payload = v2Reply(content, color);
-    if (ephemeral && isSlash) {
-        payload.flags |= MessageFlags.Ephemeral;
-    }
     if (isSlash) {
         if (ctx.deferred || ctx.replied) {
             return ctx.editReply(payload).catch(() => {});
+        }
+        if (ephemeral) {
+            payload.flags |= MessageFlags.Ephemeral;
         }
         return ctx.reply(payload).catch(() => {});
     }

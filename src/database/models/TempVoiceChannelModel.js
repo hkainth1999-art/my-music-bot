@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 
 const tempVoiceChannelSchema = new mongoose.Schema({
-    channelId: { type: String, required: true, unique: true, index: true },
+    channelId: { type: String, required: true, unique: true },
     guildId: { type: String, required: true, index: true },
     ownerId: { type: String, required: true, index: true },
     originalName: { type: String, default: 'Temp Channel' },

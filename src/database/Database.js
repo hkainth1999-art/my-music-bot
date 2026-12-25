@@ -13,6 +13,7 @@ import {
 class Database {
     constructor() {
         this.isConnected = false;
+        this._listenersBound = false;
     }
 
     /**
@@ -20,7 +21,7 @@ class Database {
      * @param {string} mongoUri
      */
     async connect(mongoUri) {
-        if (this.isConnected) return;
+        if (this.isConnected && mongoose.connection.readyState === 1) return;
 
         try {
             const uri = mongoUri || process.env.MONGO_URI;
@@ -28,7 +29,22 @@ class Database {
                 throw new Error('MONGO_URI is not defined in environment variables.');
             }
 
-            await mongoose.connect(uri);
+            if (!this._listenersBound) {
+                this._listenersBound = true;
+                mongoose.connection.on('disconnected', () => {
+                    this.isConnected = false;
+                    Logger.warn('MongoDB disconnected');
+                });
+                mongoose.connection.on('reconnected', () => {
+                    this.isConnected = true;
+                    Logger.success('MongoDB reconnected');
+                });
+                mongoose.connection.on('error', (err) => {
+                    Logger.error(`MongoDB error: ${err?.message || err}`);
+                });
+            }
+
+            await mongoose.connect(uri, { serverSelectionTimeoutMS: 10000 });
             this.isConnected = true;
             Logger.success('MongoDB connected successfully');
         } catch (err) {
@@ -68,7 +84,7 @@ class Database {
      * @returns {Promise<number>}
      */
     async ping() {
-        if (!this.isConnected || !mongoose.connection?.db) return -1;
+        if (mongoose.connection.readyState !== 1 || !mongoose.connection?.db) return -1;
         const start = Date.now();
         try {
             await mongoose.connection.db.admin().ping();
@@ -82,7 +98,7 @@ class Database {
      * Disconnect MongoDB connection gracefully
      */
     async close() {
-        if (this.isConnected) {
+        if (this.isConnected || mongoose.connection.readyState !== 0) {
             await mongoose.disconnect();
             this.isConnected = false;
             Logger.info('MongoDB connection closed');

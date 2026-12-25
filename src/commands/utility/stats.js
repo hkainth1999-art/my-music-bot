@@ -21,7 +21,7 @@ import Logger from '../../utils/logger.js';
 
 function getNodePingMs(node, client) {
     if (!node) return -1;
-    const isConnected = node.state === 1 || node.state === 'CONNECTED' || (node.stats && typeof node.stats.players === 'number');
+    const isConnected = node.state === 1;
     if (!isConnected) return -1;
 
     if (typeof node.ping === 'number' && node.ping > 0 && node.ping < 150) return node.ping;
@@ -49,20 +49,32 @@ export default {
 
     async execute(interaction, client) {
         const startRest = Date.now();
+        await interaction.deferReply().catch(() => {});
+        if (!interaction.deferred && !interaction.replied) return;
         const mongoPing = await client.database?.ping().catch(() => -1);
-        const panel = await buildStatsPanel(client, startRest, mongoPing);
-        await interaction.reply(panel);
+        try {
+            const panel = await buildStatsPanel(client, startRest, mongoPing);
+            await interaction.editReply(panel);
+        } catch (err) {
+            const fallback = await buildStatsPanel(client, startRest, mongoPing, { includeCanvas: false }).catch(() => null);
+            if (fallback) await interaction.editReply(fallback).catch(() => {});
+        }
     },
 
     async prefixExecute(message, args, client) {
         const startRest = Date.now();
         const mongoPing = await client.database?.ping().catch(() => -1);
-        const panel = await buildStatsPanel(client, startRest, mongoPing);
-        await message.reply(panel);
+        try {
+            const panel = await buildStatsPanel(client, startRest, mongoPing);
+            await message.reply(panel);
+        } catch (err) {
+            const fallback = await buildStatsPanel(client, startRest, mongoPing, { includeCanvas: false }).catch(() => null);
+            if (fallback) await message.reply(fallback).catch(() => {});
+        }
     }
 };
 
-async function buildStatsPanel(client, startRestTime, mongoPingMs) {
+async function buildStatsPanel(client, startRestTime, mongoPingMs, { includeCanvas = true } = {}) {
     const uptime = formatUptime(Date.now() - client.startedAt);
     const memUsage = process.memoryUsage();
     const totalSystemMem = os.totalmem();
@@ -79,7 +91,7 @@ async function buildStatsPanel(client, startRestTime, mongoPingMs) {
 
     const nodesMap = client.music?.shoukaku?.nodes || client.music?.kazagumo?.shoukaku?.nodes || new Map();
     const nodesArray = Array.from(nodesMap.values());
-    const onlineNodes = nodesArray.filter(n => n.state === 1 || n.state === 'CONNECTED' || (n.stats && typeof n.stats.players === 'number')).length;
+    const onlineNodes = nodesArray.filter(n => n.state === 1).length;
 
     // Node Names & Pings & CPU
     const primaryName = process.env.LAVALINK_NAME || 'LyricFlow-Node-1';
@@ -113,32 +125,34 @@ async function buildStatsPanel(client, startRestTime, mongoPingMs) {
 
     // Generate High-Res Liquid Glassmorphic Statistics Canvas Card
     let cardBuffer = null;
-    try {
-        cardBuffer = await generateStatsCard({
-            botName,
-            botTag,
-            botAvatarUrl,
-            botBannerUrl,
-            uptime,
-            wsPing,
-            restPing,
-            mongoLatency,
-            guildCount,
-            userCount,
-            activePlayers,
-            commandCount: getTotalCommandCount(client),
-            usedSystemMem,
-            totalSystemMem,
-            freeSystemMem,
-            memUsage,
-            onlineNodes,
-            totalNodes: Math.max(nodesArray.length, 3),
-            avgLavalinkPing,
-            clusterHistory: [14, 18, 16, 22, 19, 25, 21, 18, 20, 16],
-        });
-    } catch (err) {
-        Logger.error('Failed to generate stats canvas card:', err);
-        cardBuffer = null;
+    if (includeCanvas) {
+        try {
+            cardBuffer = await generateStatsCard({
+                botName,
+                botTag,
+                botAvatarUrl,
+                botBannerUrl,
+                uptime,
+                wsPing,
+                restPing,
+                mongoLatency,
+                guildCount,
+                userCount,
+                activePlayers,
+                commandCount: getTotalCommandCount(client),
+                usedSystemMem,
+                totalSystemMem,
+                freeSystemMem,
+                memUsage,
+                onlineNodes,
+                totalNodes: Math.max(nodesArray.length, 3),
+                avgLavalinkPing,
+                clusterHistory: [14, 18, 16, 22, 19, 25, 21, 18, 20, 16],
+            });
+        } catch (err) {
+            Logger.error('Failed to generate stats canvas card:', err);
+            cardBuffer = null;
+        }
     }
 
     const container = new ContainerBuilder();
@@ -218,18 +232,21 @@ async function buildStatsPanel(client, startRestTime, mongoPingMs) {
     container.addSeparatorComponents(new SeparatorBuilder().setDivider(true));
 
     // Interactive Button Row to inspect nodes
-    const row = new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-            .setCustomId('lyricflow_node_tab_overview')
-            .setLabel('Inspect Lavalink Nodes')
-            .setEmoji(safeEmoji(Emoji.MUSIC))
-            .setStyle(ButtonStyle.Primary),
-        new ButtonBuilder()
-            .setCustomId('lyricflow_node_tab_node1')
-            .setLabel('Node 1 Details')
-            .setEmoji(safeEmoji(Emoji.SPARKLE))
-            .setStyle(ButtonStyle.Secondary)
-    );
+    const overviewBtn = new ButtonBuilder()
+        .setCustomId('lyricflow_node_tab_overview')
+        .setLabel('Inspect Lavalink Nodes')
+        .setStyle(ButtonStyle.Primary);
+    const overviewEmoji = safeEmoji(Emoji.MUSIC);
+    if (overviewEmoji) overviewBtn.setEmoji(overviewEmoji);
+
+    const node1Btn = new ButtonBuilder()
+        .setCustomId('lyricflow_node_tab_node1')
+        .setLabel('Node 1 Details')
+        .setStyle(ButtonStyle.Secondary);
+    const node1Emoji = safeEmoji(Emoji.SPARKLE);
+    if (node1Emoji) node1Btn.setEmoji(node1Emoji);
+
+    const row = new ActionRowBuilder().addComponents(overviewBtn, node1Btn);
 
     container.addActionRowComponents(row);
 

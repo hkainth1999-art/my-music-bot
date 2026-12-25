@@ -15,33 +15,35 @@ export default {
 
     async execute(interaction, client) {
         const queue = client.music.getQueue(interaction.guildId);
-        if (!queue?.current) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} Nothing is playing.`, Colors.ERROR), flags: MessageFlags.Ephemeral });
+        if (!queue?.current) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} Nothing is playing.`, Colors.ERROR), flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral });
 
         await interaction.deferReply();
+        queue.textChannelId = interaction.channelId;
         const panel = await buildPanel(queue, true);
-        await queue.deleteNowPlayingMessage();
         let msg = await interaction.editReply(panel).catch(async () => {
             const fallbackPanel = await buildPanel(queue, false);
             return await interaction.editReply(fallbackPanel).catch(() => null);
         });
-        if (msg) queue.nowPlayingMessage = msg;
+        if (msg) {
+            await queue.deleteNowPlayingMessage();
+            queue.nowPlayingMessage = msg;
+        }
     },
 
     async prefixExecute(message, args, client) {
         const queue = client.music.getQueue(message.guild.id);
         if (!queue?.current) return message.reply(v2Reply(`${Emoji.CROSS} Nothing is playing.`, Colors.ERROR)).catch(() => {});
 
+        queue.textChannelId = message.channel.id;
         const panel = await buildPanel(queue, true);
-        await queue.deleteNowPlayingMessage();
         let msg = await message.reply(panel).catch(async () => {
-            // Fallback to text-only panel if attachment sending fails (50013 Missing Permissions)
             const fallbackPanel = await buildPanel(queue, false);
-            return await message.reply(fallbackPanel).catch(async () => {
-                const simplePanel = buildNowPlayingPanel({ track: queue.current, queue, cardBuffer: null });
-                return await message.channel.send({ components: simplePanel.components, flags: simplePanel.flags }).catch(() => null);
-            });
+            return await message.reply(fallbackPanel).catch(() => null);
         });
-        if (msg) queue.nowPlayingMessage = msg;
+        if (msg) {
+            await queue.deleteNowPlayingMessage();
+            queue.nowPlayingMessage = msg;
+        }
     }
 };
 
@@ -53,10 +55,11 @@ async function buildPanel(queue, allowAttachments = true) {
             author: queue.current?.info?.author || 'Unknown',
             duration: queue.current?.info?.length || 0,
             thumbnail: queue.current?.info?.artworkUrl || null,
-            requester: queue.current?.requester?.tag || 'Unknown',
+            requester: queue.current?.requester?.tag || queue.current?.requester?.username || 'Unknown',
             volume: queue.volume,
             loop: queue.loop,
-            position: queue.player?.position || 0,
+            position: queue.lastPosition ?? queue.player?.shoukaku?.position ?? queue.player?.position ?? 0,
+            queuePosition: queue.tracks.length > 0 ? 1 : 0,
             queueSize: queue.size,
         }).catch(() => null);
     }

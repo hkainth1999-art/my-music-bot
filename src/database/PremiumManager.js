@@ -29,10 +29,14 @@ class PremiumManager {
      * @returns {Promise<boolean>} Success
      */
     async addPremium(guildId, ownerId) {
+        if (!guildId) return false;
         try {
             await PremiumGuildModel.findOneAndUpdate(
                 { guildId },
-                { $set: { guildId, addedBy: ownerId, addedAt: new Date(), features: {} } },
+                {
+                    $set: { guildId, addedBy: ownerId || 'System', addedAt: new Date() },
+                    $setOnInsert: { features: {} },
+                },
                 { upsert: true, new: true }
             );
             this.cache.add(guildId);
@@ -50,6 +54,7 @@ class PremiumManager {
      * @returns {Promise<boolean>} Success
      */
     async removePremium(guildId) {
+        if (!guildId) return false;
         try {
             const res = await PremiumGuildModel.deleteOne({ guildId });
             this.cache.delete(guildId);
@@ -59,6 +64,14 @@ class PremiumManager {
             Logger.error(`Failed to remove premium: ${err.message}`);
             return false;
         }
+    }
+
+    /**
+     * Clear cached premium status for a guild
+     * @param {string} guildId
+     */
+    clearCache(guildId) {
+        if (guildId) this.cache.delete(guildId);
     }
 
     /**
@@ -84,7 +97,7 @@ class PremiumManager {
             return {
                 guild_id: doc.guildId,
                 added_by: doc.addedBy,
-                added_at: Math.floor(doc.addedAt.getTime() / 1000),
+                added_at: doc.addedAt ? Math.floor(new Date(doc.addedAt).getTime() / 1000) : null,
                 features: doc.features || {},
                 avatar_url: doc.avatarUrl || null,
                 banner_url: doc.bannerUrl || null,
@@ -106,7 +119,7 @@ class PremiumManager {
             return docs.map(doc => ({
                 guild_id: doc.guildId,
                 added_by: doc.addedBy,
-                added_at: Math.floor(doc.addedAt.getTime() / 1000),
+                added_at: doc.addedAt ? Math.floor(new Date(doc.addedAt).getTime() / 1000) : null,
                 features: doc.features || {},
                 avatar_url: doc.avatarUrl || null,
                 banner_url: doc.bannerUrl || null,
@@ -136,7 +149,11 @@ class PremiumManager {
      */
     async setAvatar(guildId, url) {
         try {
-            await PremiumGuildModel.updateOne({ guildId }, { $set: { avatarUrl: url } });
+            await PremiumGuildModel.findOneAndUpdate(
+                { guildId },
+                { $set: { avatarUrl: url }, $setOnInsert: { addedBy: 'System' } },
+                { upsert: true }
+            );
         } catch (err) {
             Logger.error(`Failed to set avatar for guild ${guildId}: ${err.message}`);
         }
@@ -147,7 +164,11 @@ class PremiumManager {
      */
     async setBanner(guildId, url) {
         try {
-            await PremiumGuildModel.updateOne({ guildId }, { $set: { bannerUrl: url } });
+            await PremiumGuildModel.findOneAndUpdate(
+                { guildId },
+                { $set: { bannerUrl: url }, $setOnInsert: { addedBy: 'System' } },
+                { upsert: true }
+            );
         } catch (err) {
             Logger.error(`Failed to set banner for guild ${guildId}: ${err.message}`);
         }
@@ -158,7 +179,11 @@ class PremiumManager {
      */
     async setBio(guildId, bio) {
         try {
-            await PremiumGuildModel.updateOne({ guildId }, { $set: { bio } });
+            await PremiumGuildModel.findOneAndUpdate(
+                { guildId },
+                { $set: { bio }, $setOnInsert: { addedBy: 'System' } },
+                { upsert: true }
+            );
         } catch (err) {
             Logger.error(`Failed to set bio for guild ${guildId}: ${err.message}`);
         }

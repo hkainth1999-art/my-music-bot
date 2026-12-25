@@ -20,10 +20,11 @@ import { Emoji, safeEmoji } from '../utils/constants.js';
  * @param {boolean} options.isOwner - Whether the requester is the bot owner
  * @returns {{ components: Array, flags: Array }}
  */
-export function buildBotProfilePanel({ guild, client, isPremium, isOwner }) {
+export async function buildBotProfilePanel({ guild, client, isPremium, isOwner }) {
     const container = new ContainerBuilder();
-    const premiumData = client.premium ? client.premium.getPremium(guild.id) : null;
-    const botAvatarUrl = client.user.displayAvatarURL({ extension: 'png', size: 256 });
+    const premiumData = client.premium ? await client.premium.getPremium(guild.id) : null;
+    const botAvatarUrl = client?.user?.displayAvatarURL?.({ extension: 'png', size: 256 })
+        || 'https://cdn.discordapp.com/embed/avatars/0.png';
 
     // ─── Header Section with Thumbnail ───────────────────────
     const headerSection = new SectionBuilder()

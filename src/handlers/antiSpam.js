@@ -1,5 +1,3 @@
-import { Defaults } from '../utils/constants.js';
-
 class AntiSpam {
     constructor() {
         /**
@@ -7,14 +5,15 @@ class AntiSpam {
          *   timestamps: number[],
          *   strikes: number,
          *   lockoutUntil: number,
-         *   lastViolationAt: number
+         *   lastViolationAt: number,
+         *   lastCommandAt: number
          * }>}
          */
         this.users = new Map();
 
         // Security thresholds
-        this.burstMax = 2;              // Max 2 commands per burst window
-        this.burstWindow = 1500;         // 1.5 seconds burst window
+        this.burstMax = 3;              // Max 3 commands per burst window
+        this.burstWindow = 2500;        // 2.5 seconds burst window
         this.slidingMax = 4;            // Max 4 commands per sliding window
         this.slidingWindow = 6000;      // 6 seconds sliding window
 
@@ -23,7 +22,8 @@ class AntiSpam {
         this.tier2Mute = 60000;         // 60s lock for 3rd+ strike
 
         // Cleanup expired entries every 30 seconds
-        setInterval(() => this._cleanup(), 30000);
+        this._cleanupInterval = setInterval(() => this._cleanup(), 30000);
+        this._cleanupInterval.unref?.();
     }
 
     /**
@@ -73,16 +73,17 @@ class AntiSpam {
         }
         userData.lastCommandAt = now;
 
-        // Decay strikes if no violations for 60 seconds
-        if (userData.lastViolationAt && now - userData.lastViolationAt > 60000) {
+        // Decay strikes once per 60s of clean activity
+        if (userData.strikes > 0 && userData.lastViolationAt && now - userData.lastViolationAt > 60000) {
             userData.strikes = Math.max(0, userData.strikes - 1);
+            userData.lastViolationAt = userData.strikes > 0 ? now : 0;
         }
 
         // Clean outdated timestamps
         userData.timestamps = userData.timestamps.filter((ts) => now - ts < this.slidingWindow);
         userData.timestamps.push(now);
 
-        // 2. Check Burst Rate (Commands within 1.5s)
+        // 2. Check Burst Rate (Commands within 2.5s)
         const burstCount = userData.timestamps.filter((ts) => now - ts < this.burstWindow).length;
 
         // 3. Check Sliding Window (Commands within 6s)
@@ -98,7 +99,7 @@ class AntiSpam {
             } else if (userData.strikes >= 3) {
                 muteTime = this.tier2Mute;
             } else {
-                muteTime = 3000; // 3s standard cooldown for strike 1
+                muteTime = 3000; // 3s cooldown for strike 1
             }
 
             userData.lockoutUntil = now + muteTime;
@@ -136,8 +137,9 @@ class AntiSpam {
         const data = this.users.get(userId);
         if (!data) return 0;
         const now = Date.now();
-        const remaining = data.lockoutUntil - now;
-        return remaining > 0 ? remaining : 0;
+        const lockoutRem = Math.max(0, data.lockoutUntil - now);
+        const cmdRem = Math.max(0, 1000 - (now - (data.lastCommandAt || 0)));
+        return Math.max(lockoutRem, cmdRem);
     }
 
     /**
@@ -148,14 +150,25 @@ class AntiSpam {
         this.users.delete(userId);
     }
 
-    /** Cleanup stale records */
+    /** Cleanup stale records (prunes expired sliding-window timestamps first) */
     _cleanup() {
         const now = Date.now();
         for (const [userId, data] of this.users.entries()) {
-            if (now > data.lockoutUntil && now - data.lastViolationAt > 120000 && data.timestamps.length === 0) {
+            data.timestamps = data.timestamps.filter((ts) => now - ts < this.slidingWindow);
+            const inactiveLongEnough = now - (data.lastCommandAt || 0) > 120000;
+            if (now > data.lockoutUntil && now - data.lastViolationAt > 120000 && data.timestamps.length === 0 && inactiveLongEnough) {
                 this.users.delete(userId);
             }
         }
+    }
+
+    /** Stop cleanup interval on shutdown */
+    destroy() {
+        if (this._cleanupInterval) {
+            clearInterval(this._cleanupInterval);
+            this._cleanupInterval = null;
+        }
+        this.users.clear();
     }
 }
 

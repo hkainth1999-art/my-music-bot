@@ -53,7 +53,7 @@ export function buildNoPrefixPanel({ guilds = [], users = [], client = null }) {
     } else {
         const displayGuilds = safeGuilds.slice(0, 10);
         guildListText += displayGuilds
-            .map((g, i) => `\`${i + 1}.\` Server ID: \`${g.target_id}\` • Added: <t:${g.added_at}:R>`)
+            .map((g, i) => `\`${i + 1}.\` Server ID: \`${g.target_id}\`${g.added_at ? ` • Added: <t:${g.added_at}:R>` : ''}`)
             .join('\n');
         if (guildCount > 10) {
             guildListText += `\n_...and ${guildCount - 10} more server(s)_`;
@@ -61,6 +61,23 @@ export function buildNoPrefixPanel({ guilds = [], users = [], client = null }) {
         guildListText += '\n';
     }
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(guildListText));
+
+    // ─── Active Users Section ──────────────────────────────────
+    const userCount = safeUsers.length;
+    let userListText = `### ${Emoji.USER_ICON || '👤'} No-Prefix Users (${userCount})\n`;
+    if (userCount === 0) {
+        userListText += `_No users currently have No-Prefix status._\n`;
+    } else {
+        const displayUsers = safeUsers.slice(0, 10);
+        userListText += displayUsers
+            .map((u, i) => `\`${i + 1}.\` <@${u.target_id}> (\`${u.target_id}\`)${u.added_at ? ` • Added: <t:${u.added_at}:R>` : ''}`)
+            .join('\n');
+        if (userCount > 10) {
+            userListText += `\n_...and ${userCount - 10} more user(s)_`;
+        }
+        userListText += '\n';
+    }
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(userListText));
 
     container.addSeparatorComponents(new SeparatorBuilder().setDivider(true));
 

@@ -13,14 +13,14 @@ export default {
 
     async execute(interaction, client) {
         const check = checkSameChannel(interaction.member, interaction.guild);
-        if (!check.valid) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} ${check.message}`, Colors.ERROR), flags: MessageFlags.Ephemeral });
+        if (!check.valid) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} ${check.message}`, Colors.ERROR), flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral });
 
         const queue = client.music.getQueue(interaction.guildId);
-        if (!queue || queue.size === 0) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} The queue is already empty.`, Colors.ERROR), flags: MessageFlags.Ephemeral });
+        if (!queue || queue.size === 0) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} The queue is already empty.`, Colors.ERROR), flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral });
 
         const count = queue.size;
         queue.clear();
-        await interaction.reply(v2Reply(`${Emoji.CHECK} Cleared **${count}** tracks from the queue.`, Colors.SUCCESS));
+        await interaction.reply(v2Reply(`${Emoji.CHECK} Cleared **${count}** ${count === 1 ? 'track' : 'tracks'} from the queue.`, Colors.SUCCESS));
     },
 
     async prefixExecute(message, args, client) {
@@ -32,6 +32,6 @@ export default {
 
         const count = queue.size;
         queue.clear();
-        await message.reply(v2Reply(`${Emoji.CHECK} Cleared **${count}** tracks from the queue.`, Colors.SUCCESS));
+        await message.reply(v2Reply(`${Emoji.CHECK} Cleared **${count}** ${count === 1 ? 'track' : 'tracks'} from the queue.`, Colors.SUCCESS));
     }
 };

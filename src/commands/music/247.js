@@ -14,7 +14,7 @@ export default {
 
     async execute(interaction, client) {
         const check = checkSameChannel(interaction.member, interaction.guild);
-        if (!check.valid) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} ${check.message}`, Colors.ERROR), flags: MessageFlags.Ephemeral });
+        if (!check.valid) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} ${check.message}`, Colors.ERROR), flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral });
 
         const queue = client.music.getQueue(interaction.guildId);
         const settings = client.guildSettings.get(interaction.guildId);

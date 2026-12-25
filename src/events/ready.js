@@ -14,10 +14,15 @@ export default {
     async execute(client) {
         Logger.ready(`Online as ${client.user.tag} | ${client.guilds.cache.size} guilds`);
 
+        // Notify music manager that Discord client user ID is ready
+        client.music?.onClientReady?.();
+
         let statusIndex = 0;
 
         const updateStatus = () => {
             try {
+                if (!client.user || !client.isReady()) return;
+
                 const guildCount = client.guilds.cache.size;
                 const activePlayers = client.music?.queues?.size || 0;
 
@@ -57,6 +62,8 @@ export default {
         updateStatus();
 
         // 10-second Bubble Switch Status Rotator
-        setInterval(updateStatus, 10000);
+        if (client._presenceInterval) clearInterval(client._presenceInterval);
+        client._presenceInterval = setInterval(updateStatus, 10000);
+        client._presenceInterval.unref?.();
     }
 };

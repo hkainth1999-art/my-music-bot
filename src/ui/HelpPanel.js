@@ -68,8 +68,12 @@ export function buildHelpPanel({ client, guild, prefix, activeCategory = 'overvi
     switch (activeCategory) {
         case 'music': {
             bodyContent = [
-                `### ${Emoji.HELP_MUSIC || '🎵'} : **Music Module Commands** (\`18\` Commands)`,
+                `### ${Emoji.HELP_MUSIC || '🎵'} : **Music Module Commands** (\`22\` Commands)`,
                 formatCmd('play <song/url>', 'Play music from YouTube, Spotify, SoundCloud'),
+                formatCmd('search <query>', 'Search interactive YouTube tracks'),
+                formatCmd('spotifyplay <url>', 'Play Spotify tracks, albums, or playlists'),
+                formatCmd('spotifysearch <query>', 'Search Spotify tracks interactively'),
+                formatCmd('applesearch <query>', 'Search Apple Music tracks interactively'),
                 formatCmd('pause', 'Pause current music playback'),
                 formatCmd('resume', 'Resume paused playback'),
                 formatCmd('skip', 'Skip to the next track in queue'),
@@ -79,7 +83,7 @@ export function buildHelpPanel({ client, guild, prefix, activeCategory = 'overvi
                 formatCmd('queue [page]', 'View interactive track queue'),
                 formatCmd('nowplaying', 'View active track & playback card'),
                 formatCmd('loop <off/track/queue>', 'Toggle loop mode'),
-                formatCmd('filter [preset]', 'Apply 8D, Bassboost, Nightcore filters'),
+                formatCmd('filter [preset]', 'Apply Clarity, Hi-Fi, 8D, Bassboost, Nightcore filters'),
                 formatCmd('clear', 'Clear all tracks from queue'),
                 formatCmd('shuffle', 'Randomize queue track order'),
                 formatCmd('seek <time>', 'Seek to timestamp (e.g. `1:30`)'),
@@ -132,6 +136,7 @@ export function buildHelpPanel({ client, guild, prefix, activeCategory = 'overvi
             bodyContent = [
                 `### ${Emoji.HELP_UTILITY || '⚙️'} : **Utility & System Module** (\`10\` Commands)`,
                 formatCmd('help', 'Interactive Help Menu Interface'),
+                formatCmd('ping', 'View WebSocket, REST, and cluster latency'),
                 formatCmd('botinfo', 'View bot statistics & server information'),
                 formatCmd('prefix [new_prefix]', 'View or change server prefix'),
                 formatCmd('settings', 'Guild settings & configuration panel'),
@@ -192,7 +197,7 @@ export function buildHelpPanel({ client, guild, prefix, activeCategory = 'overvi
     const optMusic = new StringSelectMenuOptionBuilder()
         .setLabel('Music')
         .setValue('music')
-        .setDescription('View 18 music player & filter commands')
+        .setDescription('View 22 music player, search & filter commands')
         .setDefault(activeCategory === 'music');
     const emoMusic = safeEmoji(Emoji.HELP_MUSIC || '🎵');
     if (emoMusic) optMusic.setEmoji(emoMusic);
@@ -237,7 +242,7 @@ export function buildHelpPanel({ client, guild, prefix, activeCategory = 'overvi
     const selectRow = new ActionRowBuilder().addComponents(selectMenu);
 
     // 4. Link Action Row Buttons inside Container
-    const inviteUrl = `https://discord.com/oauth2/authorize?client_id=${client?.user?.id || ''}&permissions=8&scope=bot%20applications.commands`;
+    const inviteUrl = `https://discord.com/oauth2/authorize?client_id=${client?.user?.id || '0'}&permissions=8&scope=bot%20applications.commands`;
 
     const btnSupport = new ButtonBuilder()
         .setLabel('Support Server')
@@ -268,6 +273,6 @@ export function buildHelpPanel({ client, guild, prefix, activeCategory = 'overvi
 
     return {
         components: [container],
-        flags: MessageFlags.IsComponentsV2,
+        flags: [MessageFlags.IsComponentsV2],
     };
 }

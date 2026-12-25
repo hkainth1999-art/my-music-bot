@@ -14,14 +14,15 @@ export default {
 
     async execute(interaction, client) {
         const check = checkSameChannel(interaction.member, interaction.guild);
-        if (!check.valid) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} ${check.message}`, Colors.ERROR), flags: MessageFlags.Ephemeral });
+        if (!check.valid) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} ${check.message}`, Colors.ERROR), flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral });
 
         const queue = client.music.getQueue(interaction.guildId);
-        if (!queue?.current) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} Nothing is playing.`, Colors.ERROR), flags: MessageFlags.Ephemeral });
-        if (queue.paused) return interaction.reply({ ...v2Reply(`${Emoji.PAUSED} Already paused.`), flags: MessageFlags.Ephemeral });
+        if (!queue?.current) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} Nothing is playing.`, Colors.ERROR), flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral });
+        if (queue.paused) return interaction.reply({ ...v2Reply(`${Emoji.PAUSED} Already paused.`), flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral });
 
+        await interaction.deferReply().catch(() => {});
         await queue.pause();
-        await interaction.reply(v2Reply(`${Emoji.PAUSE} Paused the current track.`));
+        await interaction.editReply(v2Reply(`${Emoji.PAUSED} Paused the current track.`));
     },
 
     async prefixExecute(message, args, client) {

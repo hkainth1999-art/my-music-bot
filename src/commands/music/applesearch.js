@@ -12,7 +12,7 @@ export default {
                 .setDescription('Apple Music song title or artist name')
                 .setRequired(true)
         ),
-    aliases: ['amsearch', 'applesearch'],
+    aliases: ['amsearch'],
     category: 'music',
     premium: false,
     djOnly: false,
@@ -32,7 +32,8 @@ export default {
 
     async prefixExecute(message, args, client) {
         if (!args.length) {
-            return message.reply(v2Reply(`${Emoji.CROSS} Please provide a query to search Apple Music. Usage: \`-amsearch <query>\``, Colors.ERROR));
+            const prefix = client.guildSettings?.getPrefix(message.guild.id) || '-';
+            return message.reply(v2Reply(`${Emoji.CROSS} Please provide a query to search Apple Music. Usage: \`${prefix}amsearch <query>\``, Colors.ERROR));
         }
         const query = args.join(' ');
         await handleSearch({

@@ -16,7 +16,7 @@ import {
     drawVectorIcon,
     drawFooterBranding,
 } from './CanvasTheme.js';
-import { formatBytes, formatUptime } from '../utils/formatters.js';
+import { formatBytes, formatUptime, truncate } from '../utils/formatters.js';
 
 /**
  * Generate Photorealistic Cluster Overview Canvas Card for Lavalink Nodes
@@ -107,11 +107,11 @@ export async function generateNodeOverviewCard(clusterData = {}) {
         ctx.fillStyle = '#FFFFFF';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
-        ctx.fillText(node.name || `Node ${idx + 1}`, cx + 22, cardY + 22);
+        ctx.fillText(truncate(node.name || `Node ${idx + 1}`, 16), cx + 22, cardY + 22, cardW - 124);
 
         ctx.font = `bold 9.5px ${FONT_MONO}`;
         ctx.fillStyle = NeoPalette.textMuted;
-        ctx.fillText(node.role || 'Balanced Audio Node', cx + 22, cardY + 41);
+        ctx.fillText(truncate(node.role || 'Balanced Audio Node', 24), cx + 22, cardY + 41, cardW - 124);
         ctx.restore();
 
         // Status indicator pill
@@ -243,7 +243,7 @@ export async function generateNodeDetailCard(nodeData = {}) {
     ctx.fillStyle = '#FFFFFF';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    ctx.fillText(name, leftCx, leftY + 26);
+    ctx.fillText(truncate(name, 22), leftCx, leftY + 26, leftW - 36);
 
     ctx.font = `bold 10.5px ${FONT_MONO}`;
     ctx.fillStyle = NeoPalette.textMuted;

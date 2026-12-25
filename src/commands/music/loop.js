@@ -9,8 +9,8 @@ export default {
         .setDescription('Set loop mode for playback')
         .addStringOption(opt =>
             opt.setName('mode')
-                .setDescription('Loop mode')
-                .setRequired(true)
+                .setDescription('Loop mode (leave empty to cycle)')
+                .setRequired(false)
                 .addChoices(
                     { name: 'Off', value: LoopMode.OFF },
                     { name: 'Track', value: LoopMode.TRACK },
@@ -24,10 +24,10 @@ export default {
 
     async execute(interaction, client) {
         const check = checkSameChannel(interaction.member, interaction.guild);
-        if (!check.valid) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} ${check.message}`, Colors.ERROR), flags: MessageFlags.Ephemeral });
+        if (!check.valid) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} ${check.message}`, Colors.ERROR), flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral });
 
         const queue = client.music.getQueue(interaction.guildId);
-        if (!queue?.current) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} Nothing is playing.`, Colors.ERROR), flags: MessageFlags.Ephemeral });
+        if (!queue?.current) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} Nothing is playing.`, Colors.ERROR), flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral });
 
         const mode = interaction.options.getString('mode');
         if (mode) {
@@ -48,7 +48,10 @@ export default {
         if (!queue?.current) return message.reply(v2Reply(`${Emoji.CROSS} Nothing is playing.`, Colors.ERROR));
 
         const mode = args[0]?.toLowerCase();
-        if (mode && ['off', 'track', 'queue'].includes(mode)) {
+        if (mode) {
+            if (!['off', 'track', 'queue'].includes(mode)) {
+                return message.reply(v2Reply(`${Emoji.CROSS} Invalid loop mode. Choose \`off\`, \`track\`, or \`queue\`.`, Colors.ERROR));
+            }
             queue.setLoop(mode);
         } else {
             queue.cycleLoop();

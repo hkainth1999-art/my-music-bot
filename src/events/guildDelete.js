@@ -14,11 +14,15 @@ export default {
         if (!guild?.id) return;
         Logger.info(`Bot left or was removed from guild: ${guild.name || guild.id} (${guild.id}). Purging all guild data...`);
 
-        // Purge memory caches
-        client.guildSettings?.clearCache(guild.id);
-        client.tempVoice?.deleteConfig(guild.id);
+        // Cleanup music player/timers & memory caches
+        await client.music?.destroyPlayer?.(guild.id).catch(() => {});
+        client.guildSettings?.clearCache?.(guild.id);
+        client.premium?.clearCache?.(guild.id);
+        client.noPrefix?.clearCache?.(guild.id);
+        client.tempVoice?.clearGuildChannels?.(guild.id);
+        await client.tempVoice?.deleteConfig?.(guild.id).catch(() => {});
 
         // Delete all database records for this guild
-        await client.database.deleteGuildData(guild.id);
+        await client.database?.deleteGuildData?.(guild.id);
     }
 };

@@ -13,9 +13,11 @@ import {
     MessageFlags,
 } from 'discord.js';
 import { Emoji, Colors, safeEmoji } from '../utils/constants.js';
-import { v2Reply } from '../utils/v2Reply.js';
-import { buildTempVoiceControlPanel } from '../ui/TempVoicePanel.js';
+import { v2Reply, v2ReplyCtx } from '../utils/v2Reply.js';
+import { buildTempVoiceControlPanelPayload } from '../ui/TempVoicePanel.js';
 import Logger from '../utils/logger.js';
+
+const _creatingUsers = new Set();
 
 class TempVoiceHandler {
     /**
@@ -31,7 +33,7 @@ class TempVoiceHandler {
         const config = client.tempVoice?.getConfig(guildId);
 
         // ─── 1. User Joined Trigger Voice Channel ───────────────────────
-        if (config && config.channel_id && newState.channelId === config.channel_id) {
+        if (config && config.channel_id && newState.channelId === config.channel_id && oldState.channelId !== config.channel_id) {
             await this._handleJoinTrigger(newState, config, client);
         }
 
@@ -50,10 +52,20 @@ class TempVoiceHandler {
 
         if (!member || member.user.bot) return;
 
+        const lockKey = `${guild.id}:${member.id}`;
+        if (_creatingUsers.has(lockKey)) return;
+        _creatingUsers.add(lockKey);
+
         try {
+            const me = guild.members.me;
+            if (!me?.permissions?.has([PermissionFlagsBits.ManageChannels, PermissionFlagsBits.MoveMembers])) {
+                Logger.warn(`Missing ManageChannels/MoveMembers permissions for JTC in guild ${guild.id}`);
+                return;
+            }
+
             const rawFormat = config.name_format || "{user}'s Channel";
             const displayName = member.displayName || member.user.username;
-            const channelName = rawFormat.replace('{user}', displayName);
+            const channelName = (rawFormat.replaceAll('{user}', displayName).trim() || `${displayName}'s Channel`).slice(0, 100);
 
             const categoryId = config.category_id || state.channel?.parentId || null;
             const defaultLimit = config.default_limit || 0;
@@ -96,13 +108,8 @@ class TempVoiceHandler {
                 reason: `Join to Create: Temp voice created for ${member.user.tag}`,
             });
 
-            // Move member to new channel
-            await state.setChannel(newChannel).catch((err) => {
-                Logger.warn(`Failed to move ${member.user.tag} to new temp VC: ${err.message}`);
-            });
-
-            // Register channel record in DB
-            client.tempVoice.registerChannel({
+            // Register before moving so rapid disconnect still finds channel in cache
+            await client.tempVoice.registerChannel({
                 channel_id: newChannel.id,
                 guild_id: guild.id,
                 owner_id: member.id,
@@ -110,9 +117,26 @@ class TempVoiceHandler {
                 default_limit: defaultLimit,
             });
 
+            // Move member to new channel; if failed/left, clean up immediately
+            let moved = false;
+            try {
+                await state.setChannel(newChannel);
+                moved = true;
+            } catch (err) {
+                Logger.warn(`Failed to move ${member.user.tag} to new temp VC: ${err.message}`);
+            }
+
+            if (!moved || !guild.voiceStates.cache.get(member.id)?.channelId) {
+                await newChannel.delete('User left before entering new Temp VC').catch(() => {});
+                await client.tempVoice.unregisterChannel(newChannel.id);
+                return;
+            }
+
             Logger.info(`Created temp voice channel ${newChannel.name} (${newChannel.id}) for ${member.user.tag}`);
         } catch (err) {
             Logger.error(`Error in JTC channel creation for ${member?.user?.tag}`, err);
+        } finally {
+            _creatingUsers.delete(lockKey);
         }
     }
 
@@ -121,25 +145,31 @@ class TempVoiceHandler {
      */
     static async _handleLeaveTempChannel(oldState, config, client) {
         const oldChannel = oldState.channel;
-        if (!oldChannel) return;
+        const guild = oldState.guild;
+        const oldChannelId = oldState.channelId;
+        if (!oldChannelId || !guild) return;
 
-        const channelData = client.tempVoice?.getChannel(oldChannel.id);
+        const channelData = client.tempVoice?.getChannel(oldChannelId);
         if (!channelData) return;
 
-        // Check human members in VC
-        const remainingHumans = oldChannel.members.filter((m) => !m.user.bot).size;
+        // Use voiceStates.cache to avoid GuildMemberManager cache eviction drops
+        const remainingHumans = guild.voiceStates.cache.filter(
+            (vs) => vs.channelId === oldChannelId && !vs.member?.user?.bot
+        ).size;
 
         if (remainingHumans === 0) {
-            // Feature toggle check
             const shouldDelete = config?.feature_delete_empty !== 0;
 
             if (shouldDelete) {
                 try {
-                    await oldChannel.delete('Temp Voice Channel empty — auto deleted');
-                    client.tempVoice.unregisterChannel(oldChannel.id);
-                    Logger.info(`Auto-deleted empty temp voice channel ${oldChannel.id}`);
+                    if (oldChannel) {
+                        await oldChannel.delete('Temp Voice Channel empty — auto deleted');
+                    }
+                    Logger.info(`Auto-deleted empty temp voice channel ${oldChannelId}`);
                 } catch (err) {
-                    Logger.warn(`Failed to auto-delete temp VC ${oldChannel.id}: ${err.message}`);
+                    Logger.warn(`Failed to auto-delete temp VC ${oldChannelId}: ${err.message}`);
+                } finally {
+                    await client.tempVoice.unregisterChannel(oldChannelId);
                 }
             }
         }
@@ -224,34 +254,53 @@ class TempVoiceHandler {
             }
 
             case 'privacy': {
+                const config = client.tempVoice.getConfig(interaction.guildId);
+                const opts = [];
+                if (config?.feature_locking !== 0) {
+                    const lockOpt = new StringSelectMenuOptionBuilder()
+                        .setLabel('Lock Channel')
+                        .setValue('lock')
+                        .setDescription('Prevent non-trusted users from connecting');
+                    const lockEmo = safeEmoji(Emoji.JTC_LOCK || '🔒');
+                    if (lockEmo) lockOpt.setEmoji(lockEmo);
+
+                    const unlockOpt = new StringSelectMenuOptionBuilder()
+                        .setLabel('Unlock Channel')
+                        .setValue('unlock')
+                        .setDescription('Allow all members to connect');
+                    const unlockEmo = safeEmoji(Emoji.JTC_UNLOCK || '🔓');
+                    if (unlockEmo) unlockOpt.setEmoji(unlockEmo);
+                    opts.push(lockOpt, unlockOpt);
+                }
+                if (config?.feature_hiding !== 0) {
+                    const hideOpt = new StringSelectMenuOptionBuilder()
+                        .setLabel('Hide Channel')
+                        .setValue('hide')
+                        .setDescription('Hide voice channel from the channel list');
+                    const hideEmo = safeEmoji(Emoji.JTC_HIDE || '👁️‍🗨️');
+                    if (hideEmo) hideOpt.setEmoji(hideEmo);
+
+                    const unhideOpt = new StringSelectMenuOptionBuilder()
+                        .setLabel('Unhide Channel')
+                        .setValue('unhide')
+                        .setDescription('Make voice channel visible to all members');
+                    const unhideEmo = safeEmoji(Emoji.JTC_UNHIDE || '👁️');
+                    if (unhideEmo) unhideOpt.setEmoji(unhideEmo);
+                    opts.push(hideOpt, unhideOpt);
+                }
+                if (opts.length === 0) {
+                    return interaction.reply({
+                        ...v2Reply(`${Emoji.CROSS} Channel locking and hiding are disabled in server JTC settings.`, Colors.ERROR),
+                        flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+                    }).catch(() => {});
+                }
                 const container = new ContainerBuilder().addTextDisplayComponents(
                     new TextDisplayBuilder().setContent(`## ${Emoji.JTC_PRIVACY || '🔒'} **Channel Privacy Settings**\nSelect a privacy setting to apply to your temporary voice channel:`)
                 );
                 const privacyMenu = new StringSelectMenuBuilder()
                     .setCustomId('jtc_select_privacy')
                     .setPlaceholder('Select Privacy Setting...')
-                    .addOptions(
-                        new StringSelectMenuOptionBuilder()
-                            .setLabel('Lock Channel')
-                            .setValue('lock')
-                            .setDescription('Prevent non-trusted users from connecting')
-                            .setEmoji(safeEmoji(Emoji.JTC_LOCK || '🔒')),
-                        new StringSelectMenuOptionBuilder()
-                            .setLabel('Unlock Channel')
-                            .setValue('unlock')
-                            .setDescription('Allow all members to connect')
-                            .setEmoji(safeEmoji(Emoji.JTC_UNLOCK || '🔓')),
-                        new StringSelectMenuOptionBuilder()
-                            .setLabel('Hide Channel')
-                            .setValue('hide')
-                            .setDescription('Hide voice channel from the channel list')
-                            .setEmoji(safeEmoji(Emoji.JTC_HIDE || '👁️‍🗨️')),
-                        new StringSelectMenuOptionBuilder()
-                            .setLabel('Unhide Channel')
-                            .setValue('unhide')
-                            .setDescription('Make voice channel visible to all members')
-                            .setEmoji(safeEmoji(Emoji.JTC_UNHIDE || '👁️'))
-                    );
+                    .addOptions(...opts);
                 container.addActionRowComponents(new ActionRowBuilder().addComponents(privacyMenu));
                 return interaction.reply({
                     components: [container],
@@ -260,13 +309,20 @@ class TempVoiceHandler {
             }
 
             case 'waitingroom': {
+                const config = client.tempVoice.getConfig(interaction.guildId);
+                if (config?.feature_locking === 0) {
+                    return interaction.reply({
+                        ...v2Reply(`${Emoji.CROSS} Channel locking is currently disabled in server JTC settings.`, Colors.ERROR),
+                        flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+                    }).catch(() => {});
+                }
                 const newWRState = !channelData.is_waiting_room;
                 await voiceChannel.permissionOverwrites.edit(interaction.guild.id, {
-                    Connect: newWRState ? false : true,
-                    Speak: newWRState ? false : true,
+                    Connect: newWRState ? false : null,
+                    Speak: newWRState ? false : null,
                 });
 
-                client.tempVoice.updateChannel(voiceChannel.id, { is_waiting_room: newWRState, is_locked: newWRState });
+                await client.tempVoice.updateChannel(voiceChannel.id, { is_waiting_room: newWRState, is_locked: newWRState });
 
                 await this._updateControlPanel(voiceChannel, client);
                 return interaction.reply({
@@ -278,7 +334,7 @@ class TempVoiceHandler {
             case 'chat': {
                 const currentPerm = voiceChannel.permissionsFor(interaction.guild.id)?.has(PermissionFlagsBits.SendMessages);
                 await voiceChannel.permissionOverwrites.edit(interaction.guild.id, {
-                    SendMessages: !currentPerm,
+                    SendMessages: !currentPerm ? true : false,
                 });
                 return interaction.reply({
                     ...v2Reply(`${!currentPerm ? '💬' : '🔇'} Text chat in VC is now **${!currentPerm ? 'Enabled' : 'Disabled'}** for members!`),
@@ -350,17 +406,22 @@ class TempVoiceHandler {
                 const container = new ContainerBuilder().addTextDisplayComponents(
                     new TextDisplayBuilder().setContent(`## ${Emoji.JTC_REGION || '🌐'} **Select Voice Region / Bitrate**\nChoose RTC region setting:`)
                 );
+                const regionOpts = [
+                    { label: 'Automatic', value: 'null', emo: safeEmoji(Emoji.JTC_REGION || '🌐') },
+                    { label: 'US East', value: 'us-east', emo: safeEmoji('🇺🇸') },
+                    { label: 'US Central', value: 'us-central', emo: safeEmoji('🇺🇸') },
+                    { label: 'Rotterdam / Europe', value: 'rotterdam', emo: safeEmoji('🇪🇺') },
+                    { label: 'Singapore / Asia', value: 'singapore', emo: safeEmoji('🇸🇬') },
+                    { label: 'India', value: 'india', emo: safeEmoji('🇮🇳') },
+                ].map(item => {
+                    const opt = new StringSelectMenuOptionBuilder().setLabel(item.label).setValue(item.value);
+                    if (item.emo) opt.setEmoji(item.emo);
+                    return opt;
+                });
                 const regionMenu = new StringSelectMenuBuilder()
                     .setCustomId('jtc_select_region')
                     .setPlaceholder('Select Voice Region...')
-                    .addOptions(
-                        new StringSelectMenuOptionBuilder().setLabel('Automatic').setValue('null').setEmoji(Emoji.JTC_REGION || '🌐'),
-                        new StringSelectMenuOptionBuilder().setLabel('US East').setValue('us-east').setEmoji('🇺🇸'),
-                        new StringSelectMenuOptionBuilder().setLabel('US Central').setValue('us-central').setEmoji('🇺🇸'),
-                        new StringSelectMenuOptionBuilder().setLabel('Rotterdam / Europe').setValue('rotterdam').setEmoji('🇪🇺'),
-                        new StringSelectMenuOptionBuilder().setLabel('Singapore / Asia').setValue('singapore').setEmoji('🇸🇬'),
-                        new StringSelectMenuOptionBuilder().setLabel('India').setValue('india').setEmoji('🇮🇳')
-                    );
+                    .addOptions(...regionOpts);
                 container.addActionRowComponents(new ActionRowBuilder().addComponents(regionMenu));
                 return interaction.reply({
                     components: [container],
@@ -399,6 +460,13 @@ class TempVoiceHandler {
             }
 
             case 'transfer': {
+                const config = client.tempVoice.getConfig(interaction.guildId);
+                if (config?.feature_transfer === 0) {
+                    return interaction.reply({
+                        ...v2Reply(`${Emoji.CROSS} Channel ownership transfer is disabled in server JTC settings.`, Colors.ERROR),
+                        flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+                    }).catch(() => {});
+                }
                 const container = new ContainerBuilder().addTextDisplayComponents(
                     new TextDisplayBuilder().setContent(`## ${Emoji.JTC_TRANSFER || '🔄'} **Transfer Channel Ownership**\nSelect a member to transfer ownership of this temporary voice channel to:`)
                 );
@@ -415,47 +483,63 @@ class TempVoiceHandler {
 
             case 'delete': {
                 try {
-                    client.tempVoice.unregisterChannel(voiceChannel.id);
+                    await interaction.deferReply({ flags: MessageFlags.Ephemeral }).catch(() => {});
+                    const deletedFromOwnChat = interaction.channelId === voiceChannel.id;
+                    if (deletedFromOwnChat) {
+                        await interaction.editReply(v2Reply(`${Emoji.CHECK || '✅'} Deleting temporary voice channel...`, Colors.SUCCESS)).catch(() => {});
+                    }
                     await voiceChannel.delete('Temp Voice manually deleted by owner');
-                    return interaction.reply({
-                        ...v2Reply(`${Emoji.CHECK || '✅'} Temporary Voice Channel successfully deleted.`),
-                        flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
-                    });
+                    await client.tempVoice.unregisterChannel(voiceChannel.id);
+                    if (!deletedFromOwnChat) {
+                        return interaction.editReply(v2Reply(`${Emoji.CHECK || '✅'} Temporary Voice Channel successfully deleted.`, Colors.SUCCESS)).catch(() => {});
+                    }
+                    return;
                 } catch (err) {
-                    return interaction.reply({
-                        ...v2Reply(`${Emoji.CROSS || '❌'} Failed to delete channel: ${err.message}`, Colors.ERROR),
-                        flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
-                    });
+                    return interaction.editReply(v2Reply(`${Emoji.CROSS || '❌'} Failed to delete channel: ${err.message}`, Colors.ERROR)).catch(() => {});
                 }
             }
+
+            default:
+                return interaction.reply({
+                    ...v2Reply(`${Emoji.CROSS} Unknown Temp Voice action.`, Colors.ERROR),
+                    flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+                }).catch(() => {});
         }
     }
 
     /**
-     * Handle Claim ownership request
+     * Handle Claim ownership request (works for both slash/button Interactions and prefix Messages)
      */
-    static async handleClaim(interaction, voiceChannel, channelData, client) {
-        const member = interaction.member;
-        const currentOwnerInVc = voiceChannel.members.has(channelData.owner_id);
+    static async handleClaim(ctx, voiceChannel, channelData, client) {
+        const isInteraction = typeof ctx?.isRepliable === 'function' || ('deferred' in (ctx || {}));
+        const config = client.tempVoice?.getConfig(voiceChannel.guild.id);
+        if (config?.feature_claiming === 0) {
+            return v2ReplyCtx(ctx, isInteraction, `${Emoji.CROSS} Claiming channels is disabled in server JTC settings.`, Colors.ERROR, true);
+        }
+
+        const member = ctx.member;
+        const currentOwnerState = voiceChannel.guild.voiceStates.cache.get(channelData.owner_id);
+        const currentOwnerInVc = currentOwnerState?.channelId === voiceChannel.id;
 
         if (currentOwnerInVc && member.id !== channelData.owner_id) {
-            return interaction.reply({
-                ...v2Reply(`${Emoji.CROSS} You cannot claim ownership while the current channel owner (<@${channelData.owner_id}>) is connected in the voice channel.`, Colors.ERROR),
-                flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
-            });
+            return v2ReplyCtx(ctx, isInteraction, `${Emoji.CROSS} You cannot claim ownership while the current channel owner (<@${channelData.owner_id}>) is connected in the voice channel.`, Colors.ERROR, true);
         }
 
         if (member.id === channelData.owner_id) {
-            return interaction.reply({
-                ...v2Reply(`${Emoji.INFO || 'ℹ️'} You are already the owner of this temporary voice channel!`),
-                flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
-            });
+            return v2ReplyCtx(ctx, isInteraction, `${Emoji.INFO || 'ℹ️'} You are already the owner of this temporary voice channel!`, Colors.PRIMARY, true);
         }
 
-        // Grant ownership to user
-        client.tempVoice.updateChannel(voiceChannel.id, { owner_id: member.id });
+        if (isInteraction && !ctx.deferred && !ctx.replied) {
+            await ctx.deferReply().catch(() => {});
+        }
 
-        // Update channel permissions
+        const oldOwnerId = channelData.owner_id;
+        await client.tempVoice.updateChannel(voiceChannel.id, { owner_id: member.id });
+
+        // Revoke management overwrites from old owner and grant to new owner
+        if (oldOwnerId && oldOwnerId !== member.id) {
+            await voiceChannel.permissionOverwrites.delete(oldOwnerId).catch(() => {});
+        }
         await voiceChannel.permissionOverwrites.edit(member.id, {
             ViewChannel: true,
             Connect: true,
@@ -464,31 +548,38 @@ class TempVoiceHandler {
             MoveMembers: true,
             MuteMembers: true,
             DeafenMembers: true,
-        });
+        }).catch(() => {});
 
         await this._updateControlPanel(voiceChannel, client);
-        return interaction.reply({
-            ...v2Reply(`${Emoji.JTC_CLAIM || '👑'} **Ownership Claimed!** <@${member.id}> is now the new owner of this temporary voice channel.`, Colors.SUCCESS),
-            flags: MessageFlags.IsComponentsV2,
-        });
+        return v2ReplyCtx(
+            ctx,
+            isInteraction,
+            `${Emoji.JTC_CLAIM || '👑'} **Ownership Claimed!** <@${member.id}> is now the new owner of this temporary voice channel.`,
+            Colors.SUCCESS,
+            false
+        );
     }
 
     /**
-     * Helper to re-render master control panel message if configured
+     * Helper to re-render master control panel message if configured (preserves Canvas guide!)
      */
     static async _updateControlPanel(voiceChannel, client) {
         const config = client.tempVoice?.getConfig(voiceChannel.guild.id);
         if (!config || !config.control_channel_id) return;
 
-        const controlChannel = voiceChannel.guild.channels.cache.get(config.control_channel_id);
+        const controlChannel = voiceChannel.guild.channels.cache.get(config.control_channel_id)
+            || await voiceChannel.guild.channels.fetch(config.control_channel_id).catch(() => null);
         if (!controlChannel) return;
 
-        const messages = await controlChannel.messages?.fetch({ limit: 10 }).catch(() => null);
-        const panelMessage = messages?.find((m) => m.author.id === client.user.id && m.components?.length > 0);
+        const messages = await controlChannel.messages?.fetch({ limit: 15 }).catch(() => null);
+        const panelMessage = messages?.find((m) =>
+            m.author.id === client.user.id &&
+            JSON.stringify(m.components || []).includes('jtc_btn_name')
+        );
 
         if (panelMessage) {
-            const masterPayload = buildTempVoiceControlPanel({ guild: voiceChannel.guild });
-            await panelMessage.edit(masterPayload).catch(() => {});
+            const masterPayload = await buildTempVoiceControlPanelPayload({ guild: voiceChannel.guild });
+            await panelMessage.edit({ ...masterPayload, attachments: [] }).catch(() => {});
         }
     }
 }

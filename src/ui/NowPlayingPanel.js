@@ -49,7 +49,10 @@ export function buildNowPlayingPanel({ track, queue, cardBuffer = null }) {
         const author = truncate(track?.info?.author || 'Unknown Artist', 30);
         const duration = formatDuration(track?.info?.length || 0);
         const requesterTag = track?.requester?.tag || track?.requester?.username || 'Unknown';
-        const artworkUrl = track?.info?.artworkUrl || track?.info?.thumbnail;
+        const rawArtworkUrl = track?.info?.artworkUrl || track?.info?.thumbnail;
+        const artworkUrl = typeof rawArtworkUrl === 'string' && /^https?:\/\//i.test(rawArtworkUrl)
+            ? rawArtworkUrl
+            : null;
 
         const textContent =
             `## ${Emoji.HELP_MUSIC} **Now Playing**\n` +
@@ -100,20 +103,35 @@ export function buildNowPlayingPanel({ track, queue, cardBuffer = null }) {
     // Row 1: Playback Controls (3 buttons)
     const row1 = new ActionRowBuilder().addComponents(
         // Pause/Resume toggle
-        new ButtonBuilder()
-            .setCustomId(ButtonIds.PAUSE_RESUME)
-            .setEmoji(safeEmoji(queue.paused ? Emoji.PLAY : Emoji.PAUSED))
-            .setStyle(queue.paused ? ButtonStyle.Success : ButtonStyle.Secondary),
+        (() => {
+            const btn = new ButtonBuilder()
+                .setCustomId(ButtonIds.PAUSE_RESUME)
+                .setStyle(queue.paused ? ButtonStyle.Success : ButtonStyle.Secondary);
+            const emo = safeEmoji(queue.paused ? Emoji.PLAY : Emoji.PAUSED);
+            if (emo) btn.setEmoji(emo);
+            else btn.setLabel(queue.paused ? 'Resume' : 'Pause');
+            return btn;
+        })(),
         // Skip
-        new ButtonBuilder()
-            .setCustomId(ButtonIds.SKIP)
-            .setEmoji(safeEmoji(Emoji.SKIP))
-            .setStyle(ButtonStyle.Secondary),
+        (() => {
+            const btn = new ButtonBuilder()
+                .setCustomId(ButtonIds.SKIP)
+                .setStyle(ButtonStyle.Secondary);
+            const emo = safeEmoji(Emoji.SKIP);
+            if (emo) btn.setEmoji(emo);
+            else btn.setLabel('Skip');
+            return btn;
+        })(),
         // Stop
-        new ButtonBuilder()
-            .setCustomId(ButtonIds.STOP)
-            .setEmoji(safeEmoji(Emoji.STOPPED))
-            .setStyle(ButtonStyle.Danger),
+        (() => {
+            const btn = new ButtonBuilder()
+                .setCustomId(ButtonIds.STOP)
+                .setStyle(ButtonStyle.Danger);
+            const emo = safeEmoji(Emoji.STOPPED);
+            if (emo) btn.setEmoji(emo);
+            else btn.setLabel('Stop');
+            return btn;
+        })(),
     );
 
     // Row 2: Modes & Queue (3 buttons)
@@ -124,11 +142,15 @@ export function buildNowPlayingPanel({ track, queue, cardBuffer = null }) {
             .setLabel(`Loop: ${loopLabel}`)
             .setStyle(queue.loop !== LoopMode.OFF ? ButtonStyle.Success : ButtonStyle.Secondary),
         // Queue
-        new ButtonBuilder()
-            .setCustomId(ButtonIds.QUEUE)
-            .setEmoji(safeEmoji(Emoji.QUEUE))
-            .setLabel('Queue')
-            .setStyle(ButtonStyle.Primary),
+        (() => {
+            const btn = new ButtonBuilder()
+                .setCustomId(ButtonIds.QUEUE)
+                .setLabel('Queue')
+                .setStyle(ButtonStyle.Primary);
+            const emo = safeEmoji(Emoji.QUEUE);
+            if (emo) btn.setEmoji(emo);
+            return btn;
+        })(),
         // Autoplay
         new ButtonBuilder()
             .setCustomId(ButtonIds.AUTOPLAY)

@@ -4,7 +4,8 @@ import {
     StringSelectMenuBuilder,
     ButtonBuilder,
     ButtonStyle,
-    ComponentType,
+    ChannelType,
+    PermissionsBitField,
     AttachmentBuilder,
     ContainerBuilder,
     TextDisplayBuilder,
@@ -14,7 +15,7 @@ import {
 } from 'discord.js';
 import { checkSameChannel, checkRestrictedSong } from '../../utils/validators.js';
 import { formatDuration, truncate, parseLavalinkResult } from '../../utils/formatters.js';
-import { Emoji, Colors } from '../../utils/constants.js';
+import { Emoji, Colors, Defaults } from '../../utils/constants.js';
 import { safeEmoji } from '../../utils/emoji.js';
 import { v2Reply, v2ReplyCtx } from '../../utils/v2Reply.js';
 import { generateSearchCard } from '../../ui/SearchCard.js';
@@ -22,6 +23,13 @@ import Logger from '../../utils/logger.js';
 
 const cooldowns = new Map();
 const COOLDOWN_MS = 10000; // 10 seconds cooldown
+
+setInterval(() => {
+    const now = Date.now();
+    for (const [uid, ts] of cooldowns.entries()) {
+        if (now - ts >= COOLDOWN_MS) cooldowns.delete(uid);
+    }
+}, 60000).unref?.();
 
 export default {
     data: new SlashCommandBuilder()
@@ -53,7 +61,6 @@ export default {
     cooldown: 10,
 
     async execute(interaction, client) {
-        if (checkCooldown(interaction.user.id, interaction, true)) return;
         const query = interaction.options.getString('query');
         const source = interaction.options.getString('source') || 'ytsearch';
         await handleSearch({
@@ -68,9 +75,9 @@ export default {
     },
 
     async prefixExecute(message, args, client) {
-        if (checkCooldown(message.author.id, message, false)) return;
         if (!args.length) {
-            return message.reply(v2Reply(`${Emoji.CROSS} Please provide a search query. Usage: \`-search <query>\``, Colors.ERROR));
+            const prefix = client.guildSettings?.getPrefix(message.guild.id) || '-';
+            return message.reply(v2Reply(`${Emoji.CROSS} Please provide a search query. Usage: \`${prefix}search <query>\``, Colors.ERROR));
         }
         const query = args.join(' ');
         await handleSearch({
@@ -92,43 +99,46 @@ function checkCooldown(userId, ctx, isSlash) {
         v2ReplyCtx(ctx, isSlash, `${Emoji.WARNING || '⏳'} Please wait **${remaining}s** before searching again.`, Colors.WARNING, true);
         return true;
     }
-    cooldowns.set(userId, Date.now());
     return false;
 }
 
 export async function handleSearch({ ctx, query, source = 'ytsearch', client, isSlash, member, guild }) {
     const guildId = guild.id;
+    const userId = isSlash ? ctx.user.id : ctx.author.id;
 
-    // 0. Restricted Song Check
+    // 0. Cooldown Check
+    if (checkCooldown(userId, ctx, isSlash)) return;
+
+    // 1. Restricted Song Check
     const restriction = checkRestrictedSong(query);
     if (restriction.restricted) {
         return v2ReplyCtx(ctx, isSlash, restriction.message, Colors.ERROR, true);
     }
 
-    // 1. Voice Channel Check
+    // 2. Voice Channel & Same-Channel Check
     const voiceCheck = checkSameChannel(member, guild);
     if (!voiceCheck.valid) {
-        if (!member.voice?.channel) {
-            return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} You must be in a voice channel to search and play music!`, Colors.ERROR, true);
-        }
+        return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} ${voiceCheck.message}`, Colors.ERROR, true);
     }
 
-    // 2. Check if bot is in another VC
-    const existingQueue = client.music.getQueue(guildId);
-    if (existingQueue) {
-        const sameCheck = checkSameChannel(member, guild);
-        if (!sameCheck.valid) {
-            return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} ${sameCheck.message}`, Colors.ERROR, true);
-        }
+    const targetVc = voiceCheck.channel;
+    const botPerms = targetVc.permissionsFor(guild.members.me);
+    if (!botPerms?.has([PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.Connect, PermissionsBitField.Flags.Speak])) {
+        return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} I need **View Channel**, **Connect**, and **Speak** permissions in <#${targetVc.id}>.`, Colors.ERROR, true);
     }
+    if (targetVc.full && !botPerms.has(PermissionsBitField.Flags.MoveMembers) && guild.members.me?.voice?.channelId !== targetVc.id) {
+        return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} <#${targetVc.id}> is full.`, Colors.ERROR, true);
+    }
+
+    cooldowns.set(userId, Date.now());
 
     // Initial searching state in Components V2
-    let searchMsg;
-    const initialPayload = v2Reply(`${Emoji.LOADING || '🔎'} Searching for **${truncate(query, 50)}**...`);
+    let searchMsg = null;
     if (isSlash) {
-        await ctx.reply(initialPayload);
+        const deferred = await ctx.deferReply().then(() => true).catch(() => false);
+        if (!deferred) return;
     } else {
-        searchMsg = await ctx.reply(initialPayload);
+        searchMsg = await ctx.reply(v2Reply(`${Emoji.LOADING || '🔎'} Searching for **${truncate(query, 50)}**...`)).catch(() => null);
     }
 
     try {
@@ -191,25 +201,31 @@ export async function handleSearch({ ctx, query, source = 'ytsearch', client, is
 
             const selectRow = new ActionRowBuilder().addComponents(selectMenu);
 
-            const prevEmoji = safeEmoji(Emoji.PAGINATION_PREV) || '◀️';
-            const nextEmoji = safeEmoji(Emoji.PAGINATION_NEXT) || '▶️';
+            const prevEmoji = safeEmoji(Emoji.PAGINATION_PREV, '◀️');
+            const nextEmoji = safeEmoji(Emoji.PAGINATION_NEXT, '▶️');
+
+            const prevBtn = new ButtonBuilder()
+                .setCustomId('search_prev')
+                .setStyle(ButtonStyle.Secondary)
+                .setDisabled(page === 1);
+            if (prevEmoji) prevBtn.setEmoji(prevEmoji);
+            else prevBtn.setLabel('Prev');
+
+            const nextBtn = new ButtonBuilder()
+                .setCustomId('search_next')
+                .setStyle(ButtonStyle.Secondary)
+                .setDisabled(page === totalPages);
+            if (nextEmoji) nextBtn.setEmoji(nextEmoji);
+            else nextBtn.setLabel('Next');
 
             const buttonRow = new ActionRowBuilder().addComponents(
-                new ButtonBuilder()
-                    .setCustomId('search_prev')
-                    .setEmoji(prevEmoji)
-                    .setStyle(ButtonStyle.Secondary)
-                    .setDisabled(page === 1),
+                prevBtn,
                 new ButtonBuilder()
                     .setCustomId('search_page_info')
                     .setLabel(`Page ${page}/${totalPages}`)
                     .setStyle(ButtonStyle.Secondary)
                     .setDisabled(true),
-                new ButtonBuilder()
-                    .setCustomId('search_next')
-                    .setEmoji(nextEmoji)
-                    .setStyle(ButtonStyle.Secondary)
-                    .setDisabled(page === totalPages)
+                nextBtn
             );
 
             const container = new ContainerBuilder();
@@ -255,16 +271,18 @@ export async function handleSearch({ ctx, query, source = 'ytsearch', client, is
         if (!responseMsg) return;
 
         // Interactive Collector for 2 minutes (120,000 ms)
-        const userId = isSlash ? ctx.user.id : ctx.author.id;
         const collector = responseMsg.createMessageComponentCollector({
             filter: (i) => i.user.id === userId,
             time: 120000, // 2 minutes
         });
 
+        let isSelecting = false;
+
         collector.on('collect', async (interaction) => {
             try {
                 if (interaction.isButton()) {
-                    await interaction.deferUpdate();
+                    const deferred = await interaction.deferUpdate().then(() => true).catch(() => false);
+                    if (!deferred) return;
                     if (interaction.customId === 'search_prev' && currentPage > 1) {
                         currentPage--;
                     } else if (interaction.customId === 'search_next' && currentPage < totalPages) {
@@ -272,21 +290,50 @@ export async function handleSearch({ ctx, query, source = 'ytsearch', client, is
                     }
                     const newPayload = await buildPagePayload(currentPage);
                     if (isSlash) {
-                        await ctx.editReply(newPayload).catch(() => { });
+                        await ctx.editReply({ ...newPayload, attachments: [] }).catch(() => { });
                     } else if (searchMsg) {
-                        await searchMsg.edit(newPayload).catch(() => { });
+                        await searchMsg.edit({ ...newPayload, attachments: [] }).catch(() => { });
                     }
                     return;
                 }
 
                 if (interaction.isStringSelectMenu()) {
-                    await interaction.deferUpdate();
+                    if (isSelecting) {
+                        return interaction.reply({
+                            ...v2Reply(`${Emoji.WARNING || '⏳'} Already adding your selected track...`, Colors.WARNING),
+                            flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+                        }).catch(() => {});
+                    }
+                    const deferred = await interaction.deferUpdate().then(() => true).catch(() => false);
+                    if (!deferred) return;
+
+                    const freshCheck = checkSameChannel(interaction.member, guild);
+                    if (!freshCheck.valid) {
+                        return interaction.followUp({
+                            ...v2Reply(`${Emoji.CROSS} ${freshCheck.message}`, Colors.ERROR),
+                            flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+                        }).catch(() => {});
+                    }
+
                     const selectedIndex = parseInt(interaction.values[0], 10);
                     const selectedTrack = tracks[selectedIndex];
 
                     if (!selectedTrack) {
-                        return interaction.followUp(v2Reply(`${Emoji.CROSS} Invalid selection.`, Colors.ERROR, true));
+                        return interaction.followUp({
+                            ...v2Reply(`${Emoji.CROSS} Invalid selection.`, Colors.ERROR),
+                            flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+                        }).catch(() => {});
                     }
+
+                    if (checkRestrictedSong(selectedTrack.info?.title).restricted) {
+                        return interaction.followUp({
+                            ...v2Reply(`${Emoji.CROSS} This music was restricted and cannot be played.`, Colors.ERROR),
+                            flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+                        }).catch(() => {});
+                    }
+
+                    isSelecting = true;
+                    collector.stop('selected');
 
                     selectedTrack.requester = {
                         id: member.user.id,
@@ -296,67 +343,82 @@ export async function handleSearch({ ctx, query, source = 'ytsearch', client, is
                     const textChannelId = isSlash ? ctx.channelId : ctx.channel.id;
                     const queue = await client.music.createPlayer(
                         guildId,
-                        voiceCheck.channel?.id || member.voice.channel.id,
+                        freshCheck.channel.id,
                         textChannelId,
                         guild.shardId || 0
                     );
 
-                    const isCurrentlyPlaying = Boolean(queue.current || queue.player?.playing);
-                    const positionInQueue = queue.tracks.length + 1;
+                    if (freshCheck.channel.type === ChannelType.GuildStageVoice) {
+                        try {
+                            await guild.members.me?.voice?.setSuppressed(false);
+                        } catch {
+                            await guild.members.me?.voice?.setRequestToSpeak(true).catch(() => {});
+                        }
+                    }
 
+                    const maxQueue = Defaults.MAX_QUEUE_SIZE || 500;
+                    if (queue.tracks.length >= maxQueue) {
+                        return interaction.followUp({
+                            ...v2Reply(`${Emoji.CROSS} Queue is full (max **${maxQueue}** tracks).`, Colors.ERROR),
+                            flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+                        }).catch(() => {});
+                    }
+
+                    const isCurrentlyPlaying = Boolean(queue.current);
                     queue.add([selectedTrack]);
+                    const positionInQueue = queue.tracks.length;
 
                     const trackTitle = truncate(selectedTrack.info?.title || 'Unknown Title', 50);
                     const trackAuthor = truncate(selectedTrack.info?.author || 'Unknown Artist', 30);
                     const trackLen = formatDuration(selectedTrack.info?.length || 0);
 
-                    collector.stop('selected');
-
-                    // Delete original search menu message
                     if (isSlash) {
-                        ctx.deleteReply().catch(() => { });
+                        await ctx.deleteReply().catch(() => { });
                     } else if (searchMsg) {
-                        searchMsg.delete().catch(() => { });
+                        await searchMsg.delete().catch(() => { });
                     }
 
-                    // Send play confirmation message
                     if (!isCurrentlyPlaying) {
                         await queue.play();
                         const successPayload = v2Reply(
                             `${Emoji.MUSIC} Started playback for **${trackTitle}** — ${trackAuthor} \`[${trackLen}]\``
                         );
-                        if (isSlash) {
-                            await ctx.followUp(successPayload).catch(() => { });
-                        } else {
-                            await ctx.channel.send(successPayload).catch(() => { });
+                        const sent = isSlash
+                            ? await ctx.followUp(successPayload).catch(() => null)
+                            : await ctx.channel.send(successPayload).catch(() => null);
+                        if (sent && typeof sent.delete === 'function') {
+                            setTimeout(() => sent.delete().catch(() => {}), 4000);
                         }
                     } else {
+                        queue.updateNowPlayingPanel().catch(() => {});
                         const queuedPayload = v2Reply(
                             `${Emoji.MUSIC} **Added to Queue:** **${trackTitle}** — ${trackAuthor} \`[${trackLen}]\`\n` +
                             `-# Position in queue: #${positionInQueue} • Requested by ${member.user.displayName || member.user.username}`
                         );
-                        if (isSlash) {
-                            await ctx.followUp(queuedPayload).catch(() => { });
-                        } else {
-                            await ctx.channel.send(queuedPayload).catch(() => { });
+                        const sent = isSlash
+                            ? await ctx.followUp(queuedPayload).catch(() => null)
+                            : await ctx.channel.send(queuedPayload).catch(() => null);
+                        if (sent && typeof sent.delete === 'function') {
+                            setTimeout(() => sent.delete().catch(() => {}), 5000);
                         }
                     }
                 }
             } catch (err) {
                 Logger.error('Search interaction selection error', err);
-                interaction.followUp(v2Reply(`${Emoji.CROSS} Failed to process selection.`, Colors.ERROR, true)).catch(() => { });
+                interaction.followUp({
+                    ...v2Reply(`${Emoji.CROSS} Failed to process selection.`, Colors.ERROR),
+                    flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+                }).catch(() => { });
             }
         });
 
         collector.on('end', (_, reason) => {
-            if (reason !== 'selected') {
-                // Delete original search menu message
+            if (reason !== 'selected' && reason !== 'messageDelete') {
                 if (isSlash) {
                     ctx.deleteReply().catch(() => { });
                 } else if (searchMsg) {
                     searchMsg.delete().catch(() => { });
                 }
-                // Send "Search menu closed" message in V2 container
                 const closedPayload = v2Reply(`${Emoji.INFO || 'ℹ️'} Search menu now closed.`);
                 if (isSlash) {
                     ctx.followUp(closedPayload).catch(() => { });

@@ -19,14 +19,17 @@ export default {
     djOnly: false,
 
     async execute(interaction, client) {
-        const limit = interaction.options.getInteger('limit') || 10;
+        const limit = Math.max(1, Math.min(interaction.options.getInteger('limit') || 10, 10));
+        await interaction.deferReply().catch(() => {});
+        if (!interaction.deferred && !interaction.replied) return;
         const panel = await buildHistoryPanel(client, interaction.guildId, limit);
-        await interaction.reply(panel);
+        await interaction.editReply(panel).catch(() => {});
     },
 
     async prefixExecute(message, args, client) {
-        const limit = parseInt(args[0]) || 10;
-        const panel = await buildHistoryPanel(client, message.guild.id, Math.min(limit, 10));
+        const parsed = parseInt(args[0], 10);
+        const limit = Math.max(1, Math.min(Number.isFinite(parsed) ? parsed : 10, 10));
+        const panel = await buildHistoryPanel(client, message.guild.id, limit);
         await message.reply(panel);
     }
 };
@@ -50,7 +53,10 @@ async function buildHistoryPanel(client, guildId, limit) {
         let text = '';
         for (let i = 0; i < history.length; i++) {
             const entry = history[i];
-            const time = new Date(entry.played_at * 1000).toLocaleTimeString();
+            const playedAtUnix = Number(entry.played_at);
+            const time = Number.isFinite(playedAtUnix) && playedAtUnix > 0
+                ? `<t:${Math.floor(playedAtUnix)}:R>`
+                : 'Just now';
             text += `\`${i + 1}.\` **${truncate(entry.track_title, 40)}** — ${truncate(entry.track_author, 20)} \`[${formatDuration(entry.track_duration)}]\`\n`;
             text += `-# ${Emoji.USER} ${entry.requester_tag} ${Emoji.DOT} ${time}\n`;
         }

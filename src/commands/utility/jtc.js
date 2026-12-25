@@ -2,6 +2,7 @@ import {
     SlashCommandBuilder,
     ChannelType,
     PermissionFlagsBits,
+    InteractionContextType,
     MessageFlags,
 } from 'discord.js';
 import { Emoji, Colors } from '../../utils/constants.js';
@@ -20,6 +21,12 @@ export default {
     data: new SlashCommandBuilder()
         .setName('jtc')
         .setDescription('Manage Join to Create temporary voice channel system')
+        .setContexts(InteractionContextType.Guild)
+        .addSubcommand((sub) =>
+            sub
+                .setName('status')
+                .setDescription('View current Join to Create configuration status')
+        )
         .addSubcommand((sub) =>
             sub
                 .setName('settings')
@@ -186,6 +193,10 @@ export default {
         const guild = ctx.guild;
         const member = ctx.member;
 
+        if (!guild || !member) {
+            return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} This command can only be used inside a server.`, Colors.ERROR, true);
+        }
+
         const isServerOwner = guild.ownerId === member.id;
         const isBotOwner = isOwner(member.id);
         const hasManagerPerms = member.permissions.has(PermissionFlagsBits.ManageChannels)
@@ -218,13 +229,14 @@ export default {
                 claiming = ctx.options.getBoolean('claiming');
                 transfer = ctx.options.getBoolean('transfer');
             } else {
-                if (rawArgs[1]?.toLowerCase() === 'limit' && rawArgs[2]) {
-                    const parsedLimit = parseInt(rawArgs[2], 10);
-                    if (!isNaN(parsedLimit) && parsedLimit >= 0 && parsedLimit <= 99) {
-                        limit = parsedLimit;
+                if (rawArgs[1]?.toLowerCase() === 'limit' && rawArgs[2] !== undefined) {
+                    const parsedLimit = /^\d+$/.test(rawArgs[2]) ? parseInt(rawArgs[2], 10) : NaN;
+                    if (!Number.isInteger(parsedLimit) || parsedLimit < 0 || parsedLimit > 99) {
+                        return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} Limit must be a whole number between **0** and **99**.`, Colors.ERROR, true);
                     }
+                    limit = parsedLimit;
                 } else if (rawArgs[1]?.toLowerCase() === 'name' && rawArgs[2]) {
-                    name = rawArgs.slice(2).join(' ');
+                    name = rawArgs.slice(2).join(' ').trim().slice(0, 100);
                 }
             }
 
@@ -232,7 +244,7 @@ export default {
             const updates = {};
 
             if (limit !== null && limit !== undefined) updates.default_limit = limit;
-            if (name) updates.name_format = name;
+            if (name) updates.name_format = name.slice(0, 100);
             if (category) updates.category_id = category.id;
             if (channel) updates.channel_id = channel.id;
             if (locking !== null && locking !== undefined) updates.feature_locking = locking ? 1 : 0;
@@ -242,7 +254,21 @@ export default {
 
             let savedConfig = current;
             if (Object.keys(updates).length > 0) {
-                savedConfig = client.tempVoice.saveConfig(guild.id, updates);
+                const effectiveChannelId = updates.channel_id || current.channel_id;
+                if (!effectiveChannelId) {
+                    return v2ReplyCtx(
+                        ctx,
+                        isSlash,
+                        `${Emoji.CROSS} **Join to Create is not configured yet!**\nRun \`/jtc setup\` or pass the \`channel\` option in \`/jtc settings\` first.`,
+                        Colors.ERROR,
+                        true
+                    );
+                }
+                const saved = await client.tempVoice.saveConfig(guild.id, { channel_id: effectiveChannelId, ...updates });
+                if (!saved) {
+                    return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} Failed to save Join to Create settings.`, Colors.ERROR, true);
+                }
+                savedConfig = saved;
             }
 
             const settingsPanel = buildTempVoiceSettingsPanel({ guild, config: savedConfig });
@@ -263,6 +289,17 @@ export default {
 
             // Automatic 1-Click Setup option via prefix: -jtc setup auto
             if (!isSlash && rawArgs[1]?.toLowerCase() === 'auto') {
+                const botPerms = guild.members.me?.permissions;
+                if (!botPerms?.has(PermissionFlagsBits.ManageChannels)) {
+                    return v2ReplyCtx(
+                        ctx,
+                        isSlash,
+                        `${Emoji.CROSS} **Missing Bot Permission!**\nI need the **Manage Channels** permission to run automatic Join to Create setup.`,
+                        Colors.ERROR,
+                        true
+                    );
+                }
+
                 const currentConfig = client.tempVoice.getConfig(guild.id);
                 if (currentConfig?.channel_id && guild.channels.cache.has(currentConfig.channel_id)) {
                     return v2ReplyCtx(
@@ -278,13 +315,29 @@ export default {
                 const controlChannel = await guild.channels.create({ name: '💬-master-control', type: ChannelType.GuildText, parent: category?.id, topic: 'Join to Create Master Control Panel' }).catch(() => null);
                 const triggerChannel = await guild.channels.create({ name: '➕ Join to Create', type: ChannelType.GuildVoice, parent: category?.id, userLimit: 0 }).catch(() => null);
 
-                const savedConfig = client.tempVoice.saveConfig(guild.id, {
-                    channel_id: triggerChannel?.id || null,
+                if (!triggerChannel) {
+                    if (controlChannel) await controlChannel.delete('Cleanup incomplete JTC setup').catch(() => {});
+                    if (category) await category.delete('Cleanup incomplete JTC setup').catch(() => {});
+                    return v2ReplyCtx(
+                        ctx,
+                        isSlash,
+                        `${Emoji.CROSS} Failed to create the Join to Create voice channel. Please check my **Manage Channels** permissions and server channel limits.`,
+                        Colors.ERROR,
+                        true
+                    );
+                }
+
+                const savedConfig = await client.tempVoice.saveConfig(guild.id, {
+                    channel_id: triggerChannel.id,
                     category_id: category?.id || null,
                     control_channel_id: controlChannel?.id || null,
                     default_limit: 0,
                     name_format: "{user}'s Channel",
                 });
+
+                if (!savedConfig) {
+                    return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} Channels were created, but saving the configuration failed.`, Colors.ERROR, true);
+                }
 
                 if (controlChannel) {
                     const masterPanel = await buildTempVoiceControlPanelPayload({ guild });
@@ -315,12 +368,16 @@ export default {
                 }
             }
 
-            const savedConfig = client.tempVoice.saveConfig(guild.id, {
+            const savedConfig = await client.tempVoice.saveConfig(guild.id, {
                 channel_id: triggerChannel.id,
                 category_id: categoryChannel?.id || triggerChannel.parentId || null,
-                name_format: nameFormat || "{user}'s Channel",
+                name_format: (nameFormat || "{user}'s Channel").slice(0, 100),
                 default_limit: userLimit ?? 5,
             });
+
+            if (!savedConfig) {
+                return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} Failed to save Join to Create configuration.`, Colors.ERROR, true);
+            }
 
             const setupPanel = buildTempVoiceSetupPanel({ guild, config: savedConfig });
             return ctx.reply(setupPanel);
@@ -346,7 +403,8 @@ export default {
                     const cat = guild.channels.cache.get(config.category_id);
                     if (cat) await cat.delete('JTC system reset').catch(() => {});
                 }
-                client.tempVoice.deleteConfig(guild.id);
+                await client.tempVoice.deleteConfig(guild.id);
+                await client.tempVoice.clearGuildChannels?.(guild.id);
             }
 
             return v2ReplyCtx(ctx, isSlash, `${Emoji.CHECK || '✅'} **Join to Create System Reset Successfully!**\nAll Join to Create channels and database configurations have been removed from your server.`, Colors.SUCCESS);
@@ -367,6 +425,7 @@ export default {
             const statusPanel = buildTempVoiceStatusPanel({ guild, config });
             return ctx.reply(statusPanel);
         }
+
         const voiceChannel = member.voice?.channel;
         if (!voiceChannel) {
             return v2ReplyCtx(
@@ -389,7 +448,13 @@ export default {
             );
         }
 
+        const guildConfig = client.tempVoice.getConfig(guild.id);
+        const isFeatureEnabled = (key) => guildConfig?.[key] !== 0 && guildConfig?.[key] !== false;
+
         if (subcommand === 'claim') {
+            if (!isFeatureEnabled('feature_claiming')) {
+                return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} Channel **Claiming** is disabled in this server's JTC settings.`, Colors.ERROR, true);
+            }
             return TempVoiceHandler.handleClaim(ctx, voiceChannel, channelData, client);
         }
 
@@ -405,7 +470,7 @@ export default {
 
         switch (subcommand) {
             case 'name': {
-                const newName = isSlash ? ctx.options.getString('name') : rawArgs.slice(1).join(' ');
+                const newName = (isSlash ? ctx.options.getString('name') : rawArgs.slice(1).join(' '))?.trim().slice(0, 100);
                 if (!newName) return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} Please specify a new channel name.`, Colors.ERROR, true);
                 await voiceChannel.setName(newName).catch(() => {});
                 await TempVoiceHandler._updateControlPanel(voiceChannel, client);
@@ -421,37 +486,50 @@ export default {
             }
 
             case 'lock': {
-                await voiceChannel.permissionOverwrites.edit(guild.id, { Connect: false });
-                client.tempVoice.updateChannel(voiceChannel.id, { is_locked: true });
+                if (!isFeatureEnabled('feature_locking')) {
+                    return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} Channel **Locking** is disabled in this server's JTC settings.`, Colors.ERROR, true);
+                }
+                await voiceChannel.permissionOverwrites.edit(guild.id, { Connect: false }).catch(() => {});
+                await client.tempVoice.updateChannel(voiceChannel.id, { is_locked: true });
                 await TempVoiceHandler._updateControlPanel(voiceChannel, client);
                 return v2ReplyCtx(ctx, isSlash, `${Emoji.JTC_LOCK || '🔒'} Channel is now **Locked**.`);
             }
 
             case 'unlock': {
-                await voiceChannel.permissionOverwrites.edit(guild.id, { Connect: true });
-                client.tempVoice.updateChannel(voiceChannel.id, { is_locked: false });
+                if (!isFeatureEnabled('feature_locking')) {
+                    return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} Channel **Locking** is disabled in this server's JTC settings.`, Colors.ERROR, true);
+                }
+                await voiceChannel.permissionOverwrites.edit(guild.id, { Connect: true }).catch(() => {});
+                await client.tempVoice.updateChannel(voiceChannel.id, { is_locked: false });
                 await TempVoiceHandler._updateControlPanel(voiceChannel, client);
                 return v2ReplyCtx(ctx, isSlash, `${Emoji.JTC_UNLOCK || '🔓'} Channel is now **Unlocked**.`);
             }
 
             case 'hide': {
-                await voiceChannel.permissionOverwrites.edit(guild.id, { ViewChannel: false });
-                client.tempVoice.updateChannel(voiceChannel.id, { is_hidden: true });
+                if (!isFeatureEnabled('feature_hiding')) {
+                    return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} Channel **Hiding** is disabled in this server's JTC settings.`, Colors.ERROR, true);
+                }
+                await voiceChannel.permissionOverwrites.edit(guild.id, { ViewChannel: false }).catch(() => {});
+                await client.tempVoice.updateChannel(voiceChannel.id, { is_hidden: true });
                 await TempVoiceHandler._updateControlPanel(voiceChannel, client);
                 return v2ReplyCtx(ctx, isSlash, `${Emoji.JTC_HIDE || '👁️‍🗨️'} Channel is now **Hidden**.`);
             }
 
             case 'unhide': {
-                await voiceChannel.permissionOverwrites.edit(guild.id, { ViewChannel: true });
-                client.tempVoice.updateChannel(voiceChannel.id, { is_hidden: false });
+                if (!isFeatureEnabled('feature_hiding')) {
+                    return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} Channel **Hiding** is disabled in this server's JTC settings.`, Colors.ERROR, true);
+                }
+                await voiceChannel.permissionOverwrites.edit(guild.id, { ViewChannel: true }).catch(() => {});
+                await client.tempVoice.updateChannel(voiceChannel.id, { is_hidden: false });
                 await TempVoiceHandler._updateControlPanel(voiceChannel, client);
                 return v2ReplyCtx(ctx, isSlash, `${Emoji.JTC_UNHIDE || '👁️'} Channel is now **Visible**.`);
             }
 
             case 'delete': {
-                client.tempVoice.unregisterChannel(voiceChannel.id);
+                await v2ReplyCtx(ctx, isSlash, `${Emoji.CHECK || '✅'} Temporary voice channel deleted.`).catch(() => {});
+                await client.tempVoice.unregisterChannel(voiceChannel.id);
                 await voiceChannel.delete('Temp voice manually deleted').catch(() => {});
-                return v2ReplyCtx(ctx, isSlash, `${Emoji.CHECK || '✅'} Temporary voice channel deleted.`);
+                return;
             }
 
             case 'trust':
@@ -460,11 +538,15 @@ export default {
             case 'unblock':
             case 'kick':
             case 'transfer': {
+                if (subcommand === 'transfer' && !isFeatureEnabled('feature_transfer')) {
+                    return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} Ownership **Transfer** is disabled in this server's JTC settings.`, Colors.ERROR, true);
+                }
+
                 const targetUser = isSlash ? ctx.options.getUser('user') : ctx.mentions?.users?.first();
                 if (!targetUser) return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} Please mention or select a target user.`, Colors.ERROR, true);
 
                 if (subcommand === 'trust') {
-                    await voiceChannel.permissionOverwrites.edit(targetUser.id, { Connect: true, Speak: true, ViewChannel: true });
+                    await voiceChannel.permissionOverwrites.edit(targetUser.id, { Connect: true, Speak: true, ViewChannel: true }).catch(() => {});
                     return v2ReplyCtx(ctx, isSlash, `${Emoji.JTC_TRUST || '🛡️'} Granted trusted access to <@${targetUser.id}>.`);
                 }
                 if (subcommand === 'untrust') {
@@ -472,7 +554,10 @@ export default {
                     return v2ReplyCtx(ctx, isSlash, `${Emoji.JTC_UNTRUST || '🚫'} Removed trusted status from <@${targetUser.id}>.`);
                 }
                 if (subcommand === 'block') {
-                    await voiceChannel.permissionOverwrites.edit(targetUser.id, { Connect: false, ViewChannel: false });
+                    if (targetUser.id === member.id || targetUser.id === client.user?.id) {
+                        return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} You cannot block yourself or the bot.`, Colors.ERROR, true);
+                    }
+                    await voiceChannel.permissionOverwrites.edit(targetUser.id, { Connect: false, ViewChannel: false }).catch(() => {});
                     const targetMem = voiceChannel.members.get(targetUser.id);
                     if (targetMem) await targetMem.voice.disconnect('Blocked').catch(() => {});
                     return v2ReplyCtx(ctx, isSlash, `${Emoji.JTC_BLOCK || '⛔'} Blocked <@${targetUser.id}> from this channel.`);
@@ -482,16 +567,33 @@ export default {
                     return v2ReplyCtx(ctx, isSlash, `${Emoji.JTC_UNBLOCK || '✅'} Unblocked <@${targetUser.id}>.`);
                 }
                 if (subcommand === 'kick') {
+                    if (targetUser.id === member.id || targetUser.id === client.user?.id) {
+                        return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} You cannot kick yourself or the bot.`, Colors.ERROR, true);
+                    }
                     const targetMem = voiceChannel.members.get(targetUser.id);
                     if (!targetMem) return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} User is not in your voice channel.`, Colors.ERROR, true);
                     await targetMem.voice.disconnect('Kicked by owner').catch(() => {});
                     return v2ReplyCtx(ctx, isSlash, `${Emoji.JTC_KICK || '👢'} Kicked <@${targetUser.id}> from the channel.`);
                 }
                 if (subcommand === 'transfer') {
-                    client.tempVoice.updateChannel(voiceChannel.id, { owner_id: targetUser.id });
+                    if (targetUser.bot) {
+                        return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} You cannot transfer channel ownership to a bot.`, Colors.ERROR, true);
+                    }
+                    if (targetUser.id === channelData.owner_id) {
+                        return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} <@${targetUser.id}> is already the channel owner.`, Colors.ERROR, true);
+                    }
+                    const targetMember = await guild.members.fetch(targetUser.id).catch(() => null);
+                    if (!targetMember) {
+                        return v2ReplyCtx(ctx, isSlash, `${Emoji.CROSS} Target user is not a member of this server.`, Colors.ERROR, true);
+                    }
+                    const previousOwnerId = channelData.owner_id;
+                    await client.tempVoice.updateChannel(voiceChannel.id, { owner_id: targetUser.id });
+                    if (previousOwnerId && previousOwnerId !== targetUser.id) {
+                        await voiceChannel.permissionOverwrites.delete(previousOwnerId).catch(() => {});
+                    }
                     await voiceChannel.permissionOverwrites.edit(targetUser.id, {
                         ViewChannel: true, Connect: true, Speak: true, ManageChannels: true, MoveMembers: true, MuteMembers: true, DeafenMembers: true,
-                    });
+                    }).catch(() => {});
                     await TempVoiceHandler._updateControlPanel(voiceChannel, client);
                     return v2ReplyCtx(ctx, isSlash, `${Emoji.JTC_TRANSFER || '🔄'} Transferred channel ownership to <@${targetUser.id}>.`);
                 }

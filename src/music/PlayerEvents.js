@@ -3,7 +3,7 @@ import Logger from '../utils/logger.js';
 import { buildNowPlayingPanel } from '../ui/NowPlayingPanel.js';
 import { generateMusicCard } from '../ui/MusicCard.js';
 import { Emoji, Colors } from '../utils/constants.js';
-import { truncate } from '../utils/formatters.js';
+import { truncate, parseLavalinkResult } from '../utils/formatters.js';
 import { v2Reply } from '../utils/v2Reply.js';
 
 /**
@@ -53,14 +53,18 @@ function hasAttachmentPermissions(channel, client) {
  * @param {LyricFlowClient} client
  */
 export async function updateNowPlayingPanel(queue, client) {
-    if (!queue || !queue.current) return;
+    if (!queue || !queue.current || queue._isDestroyed) return;
 
     if (!queue.nowPlayingMessage && queue.textChannelId) {
         try {
             const channel = client.channels.cache.get(queue.textChannelId) || await client.channels.fetch(queue.textChannelId).catch(() => null);
             if (channel) {
                 const messages = await channel.messages.fetch({ limit: 10 }).catch(() => null);
-                const botMsg = messages?.find(m => m.author.id === client.user.id && m.components?.length > 0);
+                // Match specifically a Now Playing panel (avoid hijacking Queue/Help/Stats/JTC panels)
+                const botMsg = messages?.find(m =>
+                    m.author.id === client.user?.id &&
+                    JSON.stringify(m.components || []).includes('lyricflow_pause_resume')
+                );
                 if (botMsg) queue.nowPlayingMessage = botMsg;
             }
         } catch {
@@ -151,32 +155,37 @@ export function setupPlayerEvents(player, queue, client) {
     // Track Start — Fast Execution
     const handleStart = async (data) => {
         try {
+            if (queue._isDestroyed) return;
             if (!queue.current && data) {
                 queue.current = data;
             }
-            const trackKey = `${queue.guildId}_${queue.current?.info?.identifier || queue.current?.info?.uri || queue.current?.info?.title}`;
+            const trackRef = queue.current;
+            if (!trackRef) return;
+
+            const trackKey = `${queue.guildId}_${trackRef?.info?.identifier || trackRef?.info?.uri || trackRef?.info?.title}`;
             const now = Date.now();
-            if (queue._lastTrackStartKey === trackKey && (now - (queue._lastTrackStartAt || 0)) < 3000) {
-                Logger.warn(`Duplicate handleStart event suppressed for track "${queue.current?.info?.title}" in guild ${queue.guildId}`);
+            if (queue._lastTrackStartKey === trackKey && (now - (queue._lastTrackStartAt || 0)) < 1500) {
+                Logger.warn(`Duplicate handleStart event suppressed for track "${trackRef?.info?.title}" in guild ${queue.guildId}`);
                 return;
             }
             queue._lastTrackStartKey = trackKey;
             queue._lastTrackStartAt = now;
+            queue._isRecoveringTrack = false;
 
-            Logger.music(`Now playing: ${queue.current?.info?.title || 'Unknown'} in guild ${queue.guildId}`);
+            Logger.music(`Now playing: ${trackRef?.info?.title || 'Unknown'} in guild ${queue.guildId}`);
 
             queue._clearIdleTimeout();
 
             // 1. Fire non-blocking background tasks immediately
-            if (queue.current?.info) {
+            if (trackRef?.info) {
                 client.history.addEntry(
                     queue.guildId,
-                    queue.current.info,
-                    queue.current.requester?.id,
-                    queue.current.requester?.tag
+                    trackRef.info,
+                    trackRef.requester?.id,
+                    trackRef.requester?.tag
                 );
 
-                const songTitle = truncate(queue.current.info.title || 'Music', 100);
+                const songTitle = truncate(trackRef.info.title || 'Music', 100);
                 updateVoiceChannelStatus(client, queue.voiceChannelId, `${Emoji.PLAYING} Playing: ${songTitle}`).catch(() => {});
             }
 
@@ -184,29 +193,22 @@ export function setupPlayerEvents(player, queue, client) {
             const channel = client.channels.cache.get(queue.textChannelId)
                 || await client.channels.fetch(queue.textChannelId).catch(() => null);
 
-            const canAttach = hasAttachmentPermissions(channel, client);
+            if (queue._isDestroyed || queue.current !== trackRef) return;
 
-            if (channel) {
-                const channelTypeName = channel.type === 2 ? 'Voice Channel' : 'Text Channel';
-                if (canAttach) {
-                    Logger.info(`Channel permissions: [${channel.name}] (${channelTypeName}) — Image attachments ENABLED (AttachFiles & EmbedLinks)`);
-                } else {
-                    Logger.warn(`Channel permissions: [${channel.name}] (${channelTypeName}) — Image attachments DISABLED/MISSING (AttachFiles or EmbedLinks missing)`);
-                }
-            }
+            const canAttach = hasAttachmentPermissions(channel, client);
 
             // Parallel Card Generation & Message Deletion
             const [cardBuffer] = await Promise.all([
                 canAttach
                     ? generateMusicCard({
-                        title: queue.current?.info?.title || 'Unknown Title',
-                        author: queue.current?.info?.author || 'Unknown Artist',
-                        duration: queue.current?.info?.length || 0,
-                        thumbnail: queue.current?.info?.artworkUrl || null,
-                        requester: queue.current?.requester?.tag || 'Unknown',
+                        title: trackRef?.info?.title || 'Unknown Title',
+                        author: trackRef?.info?.author || 'Unknown Artist',
+                        duration: trackRef?.info?.length || 0,
+                        thumbnail: trackRef?.info?.artworkUrl || null,
+                        requester: trackRef?.requester?.tag || 'Unknown',
                         volume: queue.volume,
                         loop: queue.loop,
-                        position: 0,
+                        position: queue.lastPosition || 0,
                         queuePosition: queue.tracks.length > 0 ? 1 : 0,
                         queueSize: queue.tracks.length,
                     }).catch(() => null)
@@ -214,8 +216,11 @@ export function setupPlayerEvents(player, queue, client) {
                 queue.deleteNowPlayingMessage().catch(() => {}),
             ]);
 
+            // Abort sending stale NP card if track changed or queue was destroyed while rendering
+            if (queue._isDestroyed || queue.current !== trackRef) return;
+
             const panelData = buildNowPlayingPanel({
-                track: queue.current,
+                track: trackRef,
                 queue,
                 cardBuffer,
             });
@@ -224,7 +229,7 @@ export function setupPlayerEvents(player, queue, client) {
                 let msg = await channel.send(panelData).catch(async (err) => {
                     Logger.warn(`Could not send full now-playing panel (${err?.message || err}). Sending text component panel...`);
                     const simplePanel = buildNowPlayingPanel({
-                        track: queue.current,
+                        track: trackRef,
                         queue,
                         cardBuffer: null,
                     });
@@ -233,12 +238,16 @@ export function setupPlayerEvents(player, queue, client) {
                         return null;
                     });
                 });
+                if (queue._isDestroyed || queue.current !== trackRef) {
+                    if (msg && !msg.deleted) msg.delete().catch(() => {});
+                    return;
+                }
                 queue.nowPlayingMessage = msg;
             }
 
             // Schedule smart autoplay pre-queue check (automatically add song 10s before ending)
             if (typeof queue._scheduleAutoplayPrequeue === 'function') {
-                queue._scheduleAutoplayPrequeue();
+                queue._scheduleAutoplayPrequeue(queue.lastPosition || 0);
             }
 
         } catch (err) {
@@ -249,17 +258,16 @@ export function setupPlayerEvents(player, queue, client) {
     // Track End
     const handleEnd = async (data) => {
         try {
-            const reason = typeof data === 'string' ? data : data?.reason || 'finished';
-            const now = Date.now();
-            if (queue._lastTrackEndAt && (now - queue._lastTrackEndAt) < 2000) {
+            if (queue._isRecoveringTrack) {
+                queue._isRecoveringTrack = false;
                 return;
             }
-            queue._lastTrackEndAt = now;
+            const reason = typeof data === 'string' ? data : data?.reason || 'finished';
 
             Logger.music(`Track ended in guild ${queue.guildId} (reason: ${reason})`);
 
             // Clear Voice Channel Status or set idle prompt when queue becomes empty
-            if (queue.tracks.length === 0 && !queue._isSkipping) {
+            if (queue.tracks.length === 0 && !queue._isSkipping && reason !== 'replaced' && reason !== 'cleanup') {
                 await updateVoiceChannelStatus(client, queue.voiceChannelId, `${Emoji.STOPPED || Emoji.STOP} Use -play to listen again`);
             }
 
@@ -272,6 +280,7 @@ export function setupPlayerEvents(player, queue, client) {
     // Track Stuck
     const handleStuck = async (data) => {
         Logger.warn(`Track stuck in guild ${queue.guildId}: ${queue.current?.info?.title || 'Unknown'}`);
+        queue._isRecoveringTrack = true;
 
         try {
             const channel = await client.channels.fetch(queue.textChannelId).catch(() => null);
@@ -296,6 +305,7 @@ export function setupPlayerEvents(player, queue, client) {
     const handleException = async (data) => {
         const errMsg = data?.exception?.message || data?.error || (typeof data === 'string' ? data : 'Unknown error');
         Logger.error(`Track exception in guild ${queue.guildId}: ${errMsg}`);
+        queue._isRecoveringTrack = true;
 
         const currentTrack = queue.current;
         if (currentTrack) {
@@ -308,10 +318,11 @@ export function setupPlayerEvents(player, queue, client) {
 
                 const channel = await client.channels.fetch(queue.textChannelId).catch(() => null);
                 if (channel) {
-                    await channel.send(v2Reply(
+                    const retryMsg = await channel.send(v2Reply(
                         `${Emoji.REFRESH || '🔄'} **Lavalink Node Failover Active!**\nPrimary node encountered a YouTube playback issue. Retrying song on secondary Lavalink node / alternate stream...`,
                         Colors.WARNING
-                    )).catch(() => {});
+                    )).catch(() => null);
+                    if (retryMsg) setTimeout(() => retryMsg.delete().catch(() => {}), 8000);
                 }
 
                 // Resolve query using SoundCloud or YouTube fallback
@@ -319,15 +330,13 @@ export function setupPlayerEvents(player, queue, client) {
                 const searchSource = isBotBlock ? 'scsearch' : 'ytsearch';
 
                 const fallbackResult = await client.music.search(searchStr, searchSource).catch(() => null);
+                const candidate = parseLavalinkResult(fallbackResult).tracks?.[0] || null;
 
-                if (fallbackResult && fallbackResult.data) {
-                    const candidate = Array.isArray(fallbackResult.data) ? fallbackResult.data[0] : fallbackResult.data;
-                    if (candidate && candidate.info) {
-                        candidate.requester = currentTrack.requester;
-                        candidate._nodeRetries = currentTrack._nodeRetries;
-                        queue.current = candidate;
-                        return await queue.play();
-                    }
+                if (candidate && candidate.info) {
+                    candidate.requester = currentTrack.requester;
+                    candidate._nodeRetries = currentTrack._nodeRetries;
+                    queue.current = candidate;
+                    return await queue.play();
                 }
             }
         }
@@ -354,10 +363,9 @@ export function setupPlayerEvents(player, queue, client) {
     // WebSocket Closed
     const handleClosed = async (data) => {
         Logger.warn(`WebSocket closed for guild ${queue.guildId} [Code: ${data?.code || 'unknown'}]`);
-        await updateVoiceChannelStatus(client, queue.voiceChannelId, '');
-
-        if (data?.code === 4014) {
-            Logger.music(`Bot was disconnected from voice in guild ${queue.guildId}`);
+        if (data?.code === 4014 || data?.code === 4006) {
+            await updateVoiceChannelStatus(client, queue.voiceChannelId, '');
+            Logger.music(`Bot was disconnected from voice in guild ${queue.guildId} (code ${data.code})`);
             await client.music.destroyPlayer(queue.guildId);
         }
     };

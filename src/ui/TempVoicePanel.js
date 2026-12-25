@@ -251,12 +251,18 @@ export function buildTempVoiceSetupPanel({ guild, config }) {
 
     container.addSeparatorComponents(new SeparatorBuilder().setDivider(true));
 
+    const withEmoji = (builder, rawEmoji) => {
+        const emo = safeEmoji(rawEmoji);
+        if (emo) builder.setEmoji(emo);
+        return builder;
+    };
+
     // Setup Mode Row (Automatic vs Manual Setup & Reset)
     const setupModeRow = new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId('jtc_setup_btn_auto').setLabel('Automatic 1-Click Setup').setStyle(ButtonStyle.Success).setEmoji(safeEmoji(Emoji.JTC_SETTINGS || '⚙️')).setDisabled(isSetup),
-        new ButtonBuilder().setCustomId('jtc_setup_btn_name').setLabel('Name Format').setStyle(ButtonStyle.Secondary).setEmoji(safeEmoji(Emoji.JTC_NAME || '✏️')),
-        new ButtonBuilder().setCustomId('jtc_setup_btn_postpanel').setLabel('Send Master Control Panel').setStyle(ButtonStyle.Secondary).setEmoji(safeEmoji(Emoji.JTC_CHAT || '💬')),
-        new ButtonBuilder().setCustomId('jtc_setup_btn_reset').setLabel('Reset Setup').setStyle(ButtonStyle.Danger).setEmoji(safeEmoji(Emoji.JTC_DELETE || '🗑️')).setDisabled(!isSetup)
+        withEmoji(new ButtonBuilder().setCustomId('jtc_setup_btn_auto').setLabel('Automatic 1-Click Setup').setStyle(ButtonStyle.Success).setDisabled(isSetup), Emoji.JTC_SETTINGS || '⚙️'),
+        withEmoji(new ButtonBuilder().setCustomId('jtc_setup_btn_name').setLabel('Name Format').setStyle(ButtonStyle.Secondary), Emoji.JTC_NAME || '✏️'),
+        withEmoji(new ButtonBuilder().setCustomId('jtc_setup_btn_postpanel').setLabel('Send Master Control Panel').setStyle(ButtonStyle.Secondary), Emoji.JTC_CHAT || '💬'),
+        withEmoji(new ButtonBuilder().setCustomId('jtc_setup_btn_reset').setLabel('Reset Setup').setStyle(ButtonStyle.Danger).setDisabled(!isSetup), Emoji.JTC_DELETE || '🗑️')
     );
 
     // Interactive Channel Dropdown for JTC Trigger VC
@@ -361,35 +367,25 @@ export function buildTempVoiceSettingsPanel({ guild, config }) {
     const isTransferOn = config?.feature_transfer !== 0;
     const isDeleteEmptyOn = config?.feature_delete_empty !== 0;
 
+    const buildToggleOpt = (label, value, isEnabled) => {
+        const opt = new StringSelectMenuOptionBuilder()
+            .setLabel(label)
+            .setValue(value)
+            .setDescription(`Status: ${isEnabled ? 'Enabled (ON)' : 'Disabled (OFF)'}`);
+        const emo = safeEmoji(isEnabled ? (Emoji.TICK || Emoji.CHECK || '✅') : (Emoji.CROSS || '❌'));
+        if (emo) opt.setEmoji(emo);
+        return opt;
+    };
+
     const featureToggleMenu = new StringSelectMenuBuilder()
         .setCustomId('jtc_settings_select_toggle_feature')
         .setPlaceholder('⚙️ Select a Feature to Toggle ON / OFF...')
         .addOptions(
-            new StringSelectMenuOptionBuilder()
-                .setLabel('Channel Hiding')
-                .setValue('hiding')
-                .setEmoji(safeEmoji(isHidingOn ? (Emoji.TICK || Emoji.CHECK || '✅') : (Emoji.CROSS || '❌')))
-                .setDescription(`Status: ${isHidingOn ? 'Enabled (ON)' : 'Disabled (OFF)'}`),
-            new StringSelectMenuOptionBuilder()
-                .setLabel('Channel Locking')
-                .setValue('locking')
-                .setEmoji(safeEmoji(isLockingOn ? (Emoji.TICK || Emoji.CHECK || '✅') : (Emoji.CROSS || '❌')))
-                .setDescription(`Status: ${isLockingOn ? 'Enabled (ON)' : 'Disabled (OFF)'}`),
-            new StringSelectMenuOptionBuilder()
-                .setLabel('Ownership Claiming')
-                .setValue('claiming')
-                .setEmoji(safeEmoji(isClaimingOn ? (Emoji.TICK || Emoji.CHECK || '✅') : (Emoji.CROSS || '❌')))
-                .setDescription(`Status: ${isClaimingOn ? 'Enabled (ON)' : 'Disabled (OFF)'}`),
-            new StringSelectMenuOptionBuilder()
-                .setLabel('Ownership Transfer')
-                .setValue('transfer')
-                .setEmoji(safeEmoji(isTransferOn ? (Emoji.TICK || Emoji.CHECK || '✅') : (Emoji.CROSS || '❌')))
-                .setDescription(`Status: ${isTransferOn ? 'Enabled (ON)' : 'Disabled (OFF)'}`),
-            new StringSelectMenuOptionBuilder()
-                .setLabel('Auto-Delete Empty Channels')
-                .setValue('delete_empty')
-                .setEmoji(safeEmoji(isDeleteEmptyOn ? (Emoji.TICK || Emoji.CHECK || '✅') : (Emoji.CROSS || '❌')))
-                .setDescription(`Status: ${isDeleteEmptyOn ? 'Enabled (ON)' : 'Disabled (OFF)'}`)
+            buildToggleOpt('Channel Hiding', 'hiding', isHidingOn),
+            buildToggleOpt('Channel Locking', 'locking', isLockingOn),
+            buildToggleOpt('Ownership Claiming', 'claiming', isClaimingOn),
+            buildToggleOpt('Ownership Transfer', 'transfer', isTransferOn),
+            buildToggleOpt('Auto-Delete Empty Channels', 'delete_empty', isDeleteEmptyOn)
         );
 
     container.addActionRowComponents(new ActionRowBuilder().addComponents(featureToggleMenu));

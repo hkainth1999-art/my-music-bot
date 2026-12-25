@@ -35,9 +35,10 @@ export default {
             return interaction.reply({ ...v2Reply(`${Emoji.CROSS} Invalid position. Please enter a position between **1** and **${queue.tracks.length}**.`, Colors.ERROR), flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral });
         }
 
+        await interaction.deferReply().catch(() => {});
         const targetTrack = await queue.skipto(position);
         const title = truncate(targetTrack?.info?.title || 'Track', 40);
-        await interaction.reply(v2Reply(`${Emoji.SKIP} Skipped to track **#${position}**: **${title}**`));
+        await interaction.editReply(v2Reply(`${Emoji.SKIP} Skipped to track **#${position}**: **${title}**`));
     },
 
     async prefixExecute(message, args, client) {
@@ -51,7 +52,7 @@ export default {
             return message.reply(v2Reply(`${Emoji.CROSS} There are no upcoming tracks in the queue to skip to.`, Colors.ERROR));
         }
 
-        if (!args.length || isNaN(args[0])) {
+        if (!args.length || !/^\d+$/.test(args[0])) {
             return message.reply(v2Reply(`${Emoji.CROSS} Please specify a valid queue position. Usage: \`-skipto <position>\` (e.g. \`-skipto 3\`)`, Colors.ERROR));
         }
 

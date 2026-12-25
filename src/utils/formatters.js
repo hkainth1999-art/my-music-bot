@@ -11,7 +11,7 @@
  * @returns {string} Formatted duration (e.g., "3:45" or "1:02:30")
  */
 export function formatDuration(ms) {
-    if (!ms || ms <= 0) return '0:00';
+    if (!Number.isFinite(ms) || ms <= 0) return '0:00';
     const totalSeconds = Math.floor(ms / 1000);
     const hours = Math.floor(totalSeconds / 3600);
     const minutes = Math.floor((totalSeconds % 3600) / 60);
@@ -31,9 +31,11 @@ export function formatDuration(ms) {
  * @returns {string} Progress bar like "▓▓▓▓▓▓░░░░░░░░░"
  */
 export function progressBar(current, total, length = 15) {
-    if (!total || total <= 0) return '░'.repeat(length);
-    const progress = Math.min(Math.floor((current / total) * length), length);
-    const remaining = length - progress;
+    const safeLen = Math.max(1, Math.floor(length) || 15);
+    if (!Number.isFinite(total) || total <= 0) return '░'.repeat(safeLen);
+    const safeCur = Math.max(0, Number.isFinite(current) ? current : 0);
+    const progress = Math.max(0, Math.min(Math.floor((safeCur / total) * safeLen), safeLen));
+    const remaining = safeLen - progress;
     return '▓'.repeat(progress) + '░'.repeat(remaining);
 }
 
@@ -45,10 +47,12 @@ export function progressBar(current, total, length = 15) {
  * @returns {string} Progress bar with dot indicator
  */
 export function progressBarDot(current, total, length = 20) {
-    if (!total || total <= 0) return '─'.repeat(length);
-    const progress = Math.min(Math.floor((current / total) * length), length - 1);
+    const safeLen = Math.max(1, Math.floor(length) || 20);
+    if (!Number.isFinite(total) || total <= 0) return '─'.repeat(safeLen);
+    const safeCur = Math.max(0, Number.isFinite(current) ? current : 0);
+    const progress = Math.max(0, Math.min(Math.floor((safeCur / total) * safeLen), safeLen - 1));
     const before = '━'.repeat(progress);
-    const after = '─'.repeat(length - progress - 1);
+    const after = '─'.repeat(Math.max(0, safeLen - progress - 1));
     return `${before}◉${after}`;
 }
 
@@ -59,8 +63,12 @@ export function progressBarDot(current, total, length = 20) {
  * @returns {string} Truncated string
  */
 export function truncate(str, max = 40) {
-    if (!str) return 'Unknown';
-    return str.length > max ? str.slice(0, max - 3) + '...' : str;
+    if (str === null || str === undefined || str === '') return 'Unknown';
+    const text = String(str);
+    if (max <= 0) return '';
+    if (text.length <= max) return text;
+    if (max <= 3) return text.slice(0, max);
+    return text.slice(0, max - 3) + '...';
 }
 
 /**
@@ -69,10 +77,11 @@ export function truncate(str, max = 40) {
  * @returns {string} Formatted size (e.g., "128.5 MB")
  */
 export function formatBytes(bytes) {
-    if (bytes === 0) return '0 B';
+    if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '0 B';
+    if (bytes < 1) return `${bytes.toFixed(1)} B`;
     const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    const sizes = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+    const i = Math.min(sizes.length - 1, Math.max(0, Math.floor(Math.log(bytes) / Math.log(k))));
     return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
 }
 
@@ -82,12 +91,13 @@ export function formatBytes(bytes) {
  * @returns {string} Formatted uptime (e.g., "2d 5h 30m 12s")
  */
 export function formatUptime(ms) {
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '0s';
     const seconds = Math.floor(ms / 1000);
     const days = Math.floor(seconds / 86400);
     const hours = Math.floor((seconds % 86400) / 3600);
     const minutes = Math.floor((seconds % 3600) / 60);
     const secs = seconds % 60;
-    
+
     const parts = [];
     if (days > 0) parts.push(`${days}d`);
     if (hours > 0) parts.push(`${hours}h`);
@@ -102,21 +112,24 @@ export function formatUptime(ms) {
  * @returns {number|null} Milliseconds or null if invalid
  */
 export function parseTime(timeStr) {
-    if (!timeStr) return null;
+    if (!timeStr || typeof timeStr !== 'string') return null;
+    const trimmed = timeStr.trim();
 
-    // Pure number = seconds
-    if (/^\d+$/.test(timeStr)) {
-        return parseInt(timeStr) * 1000;
+    // Pure non-negative number = seconds
+    if (/^\d+$/.test(trimmed)) {
+        return parseInt(trimmed, 10) * 1000;
     }
 
-    // Format: MM:SS or HH:MM:SS
-    const parts = timeStr.split(':').map(Number);
-    if (parts.some(isNaN)) return null;
+    // Strict MM:SS or HH:MM:SS format (non-negative, valid sexagesimal ranges)
+    if (!/^\d{1,3}(:\d{1,2}){1,2}$/.test(trimmed)) return null;
+    const parts = trimmed.split(':').map(Number);
 
     if (parts.length === 2) {
+        if (parts[1] >= 60) return null;
         return (parts[0] * 60 + parts[1]) * 1000;
     }
     if (parts.length === 3) {
+        if (parts[1] >= 60 || parts[2] >= 60) return null;
         return (parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000;
     }
     return null;
@@ -128,7 +141,8 @@ export function parseTime(timeStr) {
  * @returns {string} Formatted total duration
  */
 export function totalDuration(tracks) {
-    const total = tracks.reduce((sum, t) => sum + (t.info?.length || 0), 0);
+    if (!Array.isArray(tracks) || tracks.length === 0) return '0:00';
+    const total = tracks.reduce((sum, t) => sum + (t?.info?.length || 0), 0);
     return formatDuration(total);
 }
 
@@ -143,11 +157,16 @@ export function getTotalCommandCount(client) {
     for (const [, cmd] of client.commands) {
         count++; // Top level command
         if (cmd.data?.options) {
-            const subCmds = cmd.data.options.filter(opt => opt.type === 1 || opt.constructor?.name === 'SlashCommandSubcommandBuilder');
-            count += subCmds.length;
+            for (const opt of cmd.data.options) {
+                if (opt.type === 1 || opt.constructor?.name === 'SlashCommandSubcommandBuilder') {
+                    count++;
+                } else if (opt.type === 2 && Array.isArray(opt.options)) {
+                    count += opt.options.length;
+                }
+            }
         }
     }
-    if (client.commands.has('j2c')) {
+    if (client.commands.has('jtc') || client.commands.has('j2c')) {
         count += 17;
     }
     if (client.commands.has('noprefix') && (!client.commands.get('noprefix').data?.options || client.commands.get('noprefix').data.options.length === 0)) {
@@ -219,7 +238,7 @@ export function isRealPlaylistOrAlbum(query, parsed) {
     const cleanQuery = (query || '').trim().toLowerCase();
 
     // 1. Explicit search engine prefixes indicate a text search
-    if (/^(ytsearch|spsearch|amsearch|dzsearch|sprec):/i.test(cleanQuery)) {
+    if (/^(ytsearch|spsearch|scsearch|amsearch|dzsearch|bcsearch|jiosaavn|youtube|spotify|soundcloud|apple|deezer|bandcamp|sprec):/i.test(cleanQuery)) {
         return false;
     }
 
@@ -242,7 +261,7 @@ export function isRealPlaylistOrAlbum(query, parsed) {
 
     // 3. Lavalink loadType / playlistInfo check
     const loadType = (parsed.loadType || '').toLowerCase();
-    if (loadType.includes('playlist') || loadType.includes('album') || parsed.playlistInfo !== null) {
+    if (loadType.includes('playlist') || loadType.includes('album') || Boolean(parsed.playlistInfo?.name)) {
         return true;
     }
 

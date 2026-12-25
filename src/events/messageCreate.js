@@ -9,7 +9,7 @@ export default {
     once: false,
 
     async execute(message, client) {
-        if (message.author.bot || !message.guild) return;
+        if (message.author?.bot || !message.guild || !client.user?.id) return;
 
         const settings = client.guildSettings.get(message.guild.id);
         const prefix = settings?.prefix || process.env.DEFAULT_PREFIX || '-';
@@ -17,9 +17,16 @@ export default {
         // Check if message is a mention targeting the bot
         const botMentionRegex = new RegExp(`^<@!?${client.user.id}>(?:\\s+)?$`);
         if (botMentionRegex.test(message.content.trim())) {
+            if (client.errorHandler?.isDuplicate(message.id)) return;
+            const spamCheck = client.antiSpam.checkSpam(message.author.id);
+            if (spamCheck.isSpamming) return;
+
+            const member = message.member || await message.guild.members.fetch(message.author.id).catch(() => null);
+            if (!member) return;
+
             const isPremium = client.premium ? client.premium.isPremium(message.guild.id) : false;
             const mentionPanel = buildMentionPanel({
-                member: message.member,
+                member,
                 guild: message.guild,
                 client,
                 prefix,
@@ -52,6 +59,12 @@ export default {
 
         if (client.errorHandler?.isDuplicate(message.id)) return;
 
+        // Ensure message.member is populated even if evicted from small member cache
+        if (!message.member) {
+            const fetched = await message.guild.members.fetch(message.author.id).catch(() => null);
+            if (!fetched) return;
+        }
+
         const spamCheck = client.antiSpam.checkSpam(message.author.id);
         if (spamCheck.isSpamming) {
             const cooldownSec = (spamCheck.remainingMs / 1000).toFixed(1);
@@ -71,12 +84,10 @@ export default {
             }
         }
 
-
-
         try {
             if (command.prefixExecute) {
                 await command.prefixExecute(message, args, client);
-            } else if (command.execute) {
+            } else if (command.execute && command.data?.name) {
                 await message.reply(v2Reply(`${Emoji.WARNING} This command is only available as a slash command. Use \`/${command.data.name}\`.`, Colors.WARNING)).catch(() => {});
             }
         } catch (err) {

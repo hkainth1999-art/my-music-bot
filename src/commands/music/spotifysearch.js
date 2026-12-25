@@ -32,7 +32,8 @@ export default {
 
     async prefixExecute(message, args, client) {
         if (!args.length) {
-            return message.reply(v2Reply(`${Emoji.CROSS} Please provide a query to search Spotify. Usage: \`-spsearch <query>\``, Colors.ERROR));
+            const prefix = client.guildSettings?.getPrefix(message.guild.id) || '-';
+            return message.reply(v2Reply(`${Emoji.CROSS} Please provide a query to search Spotify. Usage: \`${prefix}spsearch <query>\``, Colors.ERROR));
         }
         const query = args.join(' ');
         await handleSearch({

@@ -11,12 +11,17 @@ class TempVoiceManager {
     /** Preload configs and active channels into memory */
     async init() {
         try {
-            const configs = await TempVoiceConfigModel.find().lean();
+            const [configs, channels] = await Promise.all([
+                TempVoiceConfigModel.find().lean(),
+                TempVoiceChannelModel.find().lean(),
+            ]);
+
+            this._configCache.clear();
+            this._channelCache.clear();
+
             for (const doc of configs) {
                 this._configCache.set(doc.guildId, this._formatConfig(doc));
             }
-
-            const channels = await TempVoiceChannelModel.find().lean();
             for (const doc of channels) {
                 this._channelCache.set(doc.channelId, this._formatChannel(doc));
             }
@@ -74,12 +79,19 @@ class TempVoiceManager {
      * @param {object} data
      */
     async saveConfig(guildId, data) {
+        if (!guildId) return null;
         const current = this.getConfig(guildId) || {};
+        const channelId = 'channel_id' in data ? data.channel_id : current.channel_id;
+        if (!channelId) {
+            Logger.warn(`Skipped saving JTC config for guild ${guildId}: missing trigger channel_id.`);
+            return null;
+        }
+
         const config = {
             guild_id: guildId,
-            channel_id: data.channel_id ?? current.channel_id,
-            category_id: data.category_id ?? current.category_id ?? null,
-            control_channel_id: data.control_channel_id ?? current.control_channel_id ?? null,
+            channel_id: channelId,
+            category_id: 'category_id' in data ? data.category_id : (current.category_id ?? null),
+            control_channel_id: 'control_channel_id' in data ? data.control_channel_id : (current.control_channel_id ?? null),
             name_format: data.name_format ?? current.name_format ?? "{user}'s Channel",
             default_limit: data.default_limit ?? current.default_limit ?? 0,
             feature_hiding: data.feature_hiding ?? current.feature_hiding ?? 1,
@@ -108,7 +120,7 @@ class TempVoiceManager {
                         featureDeleteEmpty: config.feature_delete_empty,
                     }
                 },
-                { upsert: true, new: true }
+                { upsert: true, new: true, runValidators: true }
             );
         } catch (err) {
             Logger.error(`Failed to save JTC config for guild ${guildId}: ${err.message}`);
@@ -122,11 +134,25 @@ class TempVoiceManager {
      * @param {string} guildId
      */
     async deleteConfig(guildId) {
+        if (!guildId) return;
         this._configCache.delete(guildId);
         try {
             await TempVoiceConfigModel.deleteOne({ guildId });
         } catch (err) {
             Logger.error(`Failed to delete JTC config for guild ${guildId}: ${err.message}`);
+        }
+    }
+
+    /**
+     * Clear all cached temp voice channels belonging to a guild
+     * @param {string} guildId
+     */
+    clearGuildChannels(guildId) {
+        if (!guildId) return;
+        for (const [chId, ch] of this._channelCache.entries()) {
+            if (ch.guild_id === guildId) {
+                this._channelCache.delete(chId);
+            }
         }
     }
 
@@ -161,18 +187,24 @@ class TempVoiceManager {
         this._channelCache.set(data.channel_id, memoryData);
 
         try {
-            await TempVoiceChannelModel.create({
-                channelId: data.channel_id,
-                guildId: data.guild_id,
-                ownerId: data.owner_id,
-                originalName: data.original_name || 'Temp Channel',
-                isLocked: Boolean(data.is_locked),
-                isHidden: Boolean(data.is_hidden),
-                isWaitingRoom: Boolean(data.is_waiting_room),
-                textChannelId: data.text_channel_id || null,
-                trustedUsers: data.trusted_users || [],
-                blockedUsers: data.blocked_users || [],
-            });
+            await TempVoiceChannelModel.findOneAndUpdate(
+                { channelId: data.channel_id },
+                {
+                    $set: {
+                        channelId: data.channel_id,
+                        guildId: data.guild_id,
+                        ownerId: data.owner_id,
+                        originalName: data.original_name || 'Temp Channel',
+                        isLocked: Boolean(data.is_locked),
+                        isHidden: Boolean(data.is_hidden),
+                        isWaitingRoom: Boolean(data.is_waiting_room),
+                        textChannelId: data.text_channel_id || null,
+                        trustedUsers: data.trusted_users || [],
+                        blockedUsers: data.blocked_users || [],
+                    }
+                },
+                { upsert: true, new: true }
+            );
         } catch (err) {
             Logger.error(`Failed to register temp channel ${data.channel_id}: ${err.message}`);
         }
@@ -198,9 +230,11 @@ class TempVoiceManager {
                 {
                     $set: {
                         ownerId: updated.owner_id,
+                        originalName: updated.original_name,
                         isLocked: updated.is_locked,
                         isHidden: updated.is_hidden,
                         isWaitingRoom: updated.is_waiting_room,
+                        textChannelId: updated.text_channel_id,
                         trustedUsers: updated.trusted_users,
                         blockedUsers: updated.blocked_users,
                     }

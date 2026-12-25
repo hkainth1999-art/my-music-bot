@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 
 const premiumGuildSchema = new mongoose.Schema({
-    guildId: { type: String, required: true, unique: true, index: true },
+    guildId: { type: String, required: true, unique: true },
     addedBy: { type: String, required: true },
     addedAt: { type: Date, default: Date.now },
     features: { type: Object, default: {} },

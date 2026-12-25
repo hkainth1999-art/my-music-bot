@@ -35,13 +35,21 @@ export default {
                 } else {
                     // Auto-detect if user mention or ID passed directly without 'guild'/'user' sub-keyword
                     const mentionedUser = message.mentions.users.first();
+                    const normalizedType = typeArg?.toLowerCase();
                     if (mentionedUser) {
                         targetType = 'user';
                         targetId = mentionedUser.id;
+                    } else if (normalizedType === 'guild' || normalizedType === 'server') {
+                        targetType = 'guild';
+                        targetId = args[2]?.replace(/[<@!>]/g, '');
+                    } else if (normalizedType === 'user') {
+                        targetType = 'user';
+                        targetId = args[2]?.replace(/[<@!>]/g, '');
                     } else if (typeArg) {
-                        targetId = typeArg.replace(/[<@!>]/g, '');
-                        if (args[2]) {
-                            targetId = args[2].replace(/[<@!>]/g, '');
+                        if (/^(?:<@!?)?\d{17,20}>?$/.test(typeArg)) {
+                            targetId = typeArg.replace(/[<@!>]/g, '');
+                        } else {
+                            return message.reply(v2Reply(`${Emoji.CROSS} Invalid type \`${typeArg}\`. Use \`user\` or \`guild\`, or provide a valid ID.`, Colors.ERROR));
                         }
                     }
                 }
@@ -82,7 +90,8 @@ export default {
                 let targetId = message.mentions.users.first()?.id;
 
                 if (!targetId) {
-                    const argStr = (args[1] === 'guild' || args[1] === 'user' || args[1] === 'server') ? args[2] : args[1];
+                    const lowerArg1 = args[1]?.toLowerCase();
+                    const argStr = (lowerArg1 === 'guild' || lowerArg1 === 'user' || lowerArg1 === 'server') ? args[2] : args[1];
                     targetId = argStr?.replace(/[<@!>]/g, '');
                 }
 

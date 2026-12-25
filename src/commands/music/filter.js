@@ -1,4 +1,4 @@
-import { SlashCommandBuilder } from 'discord.js';
+import { SlashCommandBuilder, MessageFlags } from 'discord.js';
 import { checkSameChannel } from '../../utils/validators.js';
 import { Emoji, Colors } from '../../utils/constants.js';
 import { buildFilterMenu } from '../../ui/FilterMenu.js';
@@ -14,6 +14,8 @@ export default {
                 .setDescription('Filter to apply (leave empty to see menu)')
                 .setRequired(false)
                 .addChoices(
+                    { name: 'Apple Music Clarity', value: 'clarity' },
+                    { name: 'High Fidelity', value: 'hifi' },
                     { name: 'Bass Boost', value: 'bassboost' },
                     { name: 'Nightcore', value: 'nightcore' },
                     { name: 'Vaporwave', value: 'vaporwave' },
@@ -34,10 +36,10 @@ export default {
 
     async execute(interaction, client) {
         const check = checkSameChannel(interaction.member, interaction.guild);
-        if (!check.valid) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} ${check.message}`, Colors.ERROR), flags: MessageFlags.Ephemeral });
+        if (!check.valid) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} ${check.message}`, Colors.ERROR), flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral });
 
         const queue = client.music.getQueue(interaction.guildId);
-        if (!queue?.current) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} Nothing is playing.`, Colors.ERROR), flags: MessageFlags.Ephemeral });
+        if (!queue?.current) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} Nothing is playing.`, Colors.ERROR), flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral });
 
         const filterName = interaction.options.getString('name');
 
@@ -49,14 +51,17 @@ export default {
         if (filterName === 'reset') {
             await AudioFilters.reset(queue.player);
             queue.activeFilter = null;
+            queue.updateNowPlayingPanel().catch(() => {});
             return interaction.reply(v2Reply(`${Emoji.CHECK} All audio filters have been reset.`, Colors.SUCCESS));
         }
 
         const preset = AudioFilters.getPreset(filterName);
         if (!preset) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} Unknown filter: ${filterName}`, Colors.ERROR), flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral });
 
-        await AudioFilters.apply(queue.player, filterName);
+        const applied = await AudioFilters.apply(queue.player, filterName);
+        if (!applied) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} Failed to apply audio filter.`, Colors.ERROR), flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral });
         queue.activeFilter = filterName;
+        queue.updateNowPlayingPanel().catch(() => {});
         await interaction.reply(v2Reply(`${Emoji.FILTER} Applied **${preset.name}** ${preset.emoji} filter!`, Colors.SUCCESS));
     },
 
@@ -77,6 +82,7 @@ export default {
         if (filterName === 'reset') {
             await AudioFilters.reset(queue.player);
             queue.activeFilter = null;
+            queue.updateNowPlayingPanel().catch(() => {});
             return message.reply(v2Reply(`${Emoji.CHECK} All audio filters have been reset.`, Colors.SUCCESS));
         }
 
@@ -86,8 +92,10 @@ export default {
             return message.reply(v2Reply(`${Emoji.CROSS} Unknown filter. Available: ${available}`, Colors.ERROR));
         }
 
-        await AudioFilters.apply(queue.player, filterName);
+        const applied = await AudioFilters.apply(queue.player, filterName);
+        if (!applied) return message.reply(v2Reply(`${Emoji.CROSS} Failed to apply audio filter.`, Colors.ERROR));
         queue.activeFilter = filterName;
+        queue.updateNowPlayingPanel().catch(() => {});
         await message.reply(v2Reply(`${Emoji.FILTER} Applied **${preset.name}** ${preset.emoji} filter!`, Colors.SUCCESS));
     }
 };

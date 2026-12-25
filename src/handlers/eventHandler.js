@@ -10,6 +10,9 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
  * @param {LyricFlowClient} client
  */
 export async function loadEvents(client) {
+    if (client._eventsLoaded) return;
+    client._eventsLoaded = true;
+
     const eventsPath = join(__dirname, '..', 'events');
     const eventFiles = readdirSync(eventsPath).filter(f => f.endsWith('.js'));
     let loaded = 0;
@@ -20,8 +23,8 @@ export async function loadEvents(client) {
             const eventModule = await import(pathToFileURL(filePath).href);
             const event = eventModule.default;
 
-            if (!event?.name) {
-                Logger.warn(`Event file ${file} is missing a name export, skipping.`);
+            if (!event?.name || typeof event.execute !== 'function') {
+                Logger.warn(`Event file ${file} is missing a valid name or execute function, skipping.`);
                 continue;
             }
 

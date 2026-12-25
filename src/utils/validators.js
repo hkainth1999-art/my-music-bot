@@ -41,7 +41,7 @@ export function checkRestrictedSong(query) {
  * @returns {{ valid: boolean, message?: string, channel?: VoiceChannel }}
  */
 export function checkVoiceChannel(member) {
-    const channel = member.voice?.channel;
+    const channel = member?.voice?.channel;
     if (!channel) {
         return { valid: false, message: 'You need to be in a voice channel to use this command.' };
     }
@@ -58,7 +58,7 @@ export function checkSameChannel(member, guild) {
     const voiceCheck = checkVoiceChannel(member);
     if (!voiceCheck.valid) return voiceCheck;
 
-    const botVoice = guild.members.me?.voice?.channel;
+    const botVoice = guild?.members?.me?.voice?.channel;
     if (botVoice && botVoice.id !== voiceCheck.channel.id) {
         return { valid: false, message: `I'm already playing in <#${botVoice.id}>. Join that channel to use commands.` };
     }
@@ -72,7 +72,7 @@ export function checkSameChannel(member, guild) {
  * @returns {{ valid: boolean, message?: string }}
  */
 export function checkPremium(guildId, premiumManager) {
-    if (premiumManager.isPremium(guildId)) return { valid: true };
+    if (premiumManager?.isPremium?.(guildId)) return { valid: true };
     return {
         valid: false,
         message: '👑 This feature requires **LyricFlow Premium**. Contact the bot owner to activate premium for this server.'
@@ -85,7 +85,8 @@ export function checkPremium(guildId, premiumManager) {
  * @returns {boolean}
  */
 export function isOwner(userId) {
-    const ownerIds = process.env.OWNER_IDS?.split(',').map(id => id.trim()) || [];
+    if (!userId) return false;
+    const ownerIds = process.env.OWNER_IDS?.split(',').map(id => id.trim()).filter(Boolean) || [];
     return ownerIds.includes(userId);
 }
 
@@ -95,7 +96,7 @@ export function isOwner(userId) {
  * @returns {boolean}
  */
 export function isStageChannel(channel) {
-    return channel.type === ChannelType.GuildStageVoice;
+    return channel?.type === ChannelType.GuildStageVoice;
 }
 
 /**
@@ -104,7 +105,7 @@ export function isStageChannel(channel) {
  * @returns {{ valid: boolean, message?: string }}
  */
 export function validateVolume(vol) {
-    if (isNaN(vol) || vol < 0 || vol > 150) {
+    if (typeof vol !== 'number' || !Number.isFinite(vol) || vol < 0 || vol > 150) {
         return { valid: false, message: 'Volume must be between **0** and **150**.' };
     }
     return { valid: true };
@@ -118,8 +119,11 @@ export function validateVolume(vol) {
  * @returns {{ valid: boolean, message?: string }}
  */
 export function checkProfileEditPermission(member, guild) {
+    if (!member || !guild) {
+        return { valid: false, message: 'This command can only be used inside a server.' };
+    }
     const isServerOwner = guild.ownerId === member.id;
-    const hasPerms = member.permissions.has('ManageGuild') && member.permissions.has('ManageRoles');
+    const hasPerms = Boolean(member.permissions?.has('ManageGuild') && member.permissions?.has('ManageRoles'));
 
     if (isServerOwner || hasPerms) {
         return { valid: true };

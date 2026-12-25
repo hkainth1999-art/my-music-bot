@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 
 const guildSettingsSchema = new mongoose.Schema({
-    guildId: { type: String, required: true, unique: true, index: true },
+    guildId: { type: String, required: true, unique: true },
     prefix: { type: String, default: '-' },
     idleTimeout: { type: Number, default: 300000 },
     mentionNotifications: { type: Number, default: 1 },

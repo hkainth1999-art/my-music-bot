@@ -73,7 +73,7 @@ export async function buildLavalinkPanel({ client, activeTab = 'overview', inclu
                         name: node1?.name || primaryName,
                         role: 'Primary Master Node',
                         theme: 'cyan',
-                        isConnected: Boolean(node1 && (node1.state === 1 || node1.state === 'CONNECTED' || node1.stats)),
+                        isConnected: Boolean(node1 && node1.state === 1),
                         ping: getNodePingMs(node1, client),
                         cpuLoad: (node1?.stats?.cpu?.lavalinkLoad || 0.02) * 100,
                         ramUsed: node1?.stats?.memory?.used || 128 * 1024 * 1024,
@@ -84,7 +84,7 @@ export async function buildLavalinkPanel({ client, activeTab = 'overview', inclu
                         name: node2?.name || node2Name,
                         role: 'Main Balanced Node',
                         theme: 'violet',
-                        isConnected: Boolean(node2 && (node2.state === 1 || node2.state === 'CONNECTED' || node2.stats)),
+                        isConnected: Boolean(node2 && node2.state === 1),
                         ping: getNodePingMs(node2, client),
                         cpuLoad: (node2?.stats?.cpu?.lavalinkLoad || 0.01) * 100,
                         ramUsed: node2?.stats?.memory?.used || 96 * 1024 * 1024,
@@ -95,7 +95,7 @@ export async function buildLavalinkPanel({ client, activeTab = 'overview', inclu
                         name: node3?.name || node3Name,
                         role: 'Standby Failover Backup',
                         theme: 'amber',
-                        isConnected: Boolean(node3 && (node3.state === 1 || node3.state === 'CONNECTED' || node3.stats)),
+                        isConnected: Boolean(node3 && node3.state === 1),
                         ping: getNodePingMs(node3, client),
                         cpuLoad: (node3?.stats?.cpu?.lavalinkLoad || 0.005) * 100,
                         ramUsed: node3?.stats?.memory?.used || 64 * 1024 * 1024,
@@ -107,7 +107,7 @@ export async function buildLavalinkPanel({ client, activeTab = 'overview', inclu
                 const totalPlayers = clusterNodesData.reduce((acc, n) => acc + n.players, 0);
                 const totalPlaying = clusterNodesData.reduce((acc, n) => acc + n.playing, 0);
                 const activePings = clusterNodesData.map(n => n.ping).filter(p => p >= 0);
-                const avgPing = activePings.length > 0 ? `${Math.round(activePings.reduce((a, b) => a + b, 0) / activePings.length)}ms` : '18ms';
+                const avgPing = activePings.length > 0 ? `${Math.round(activePings.reduce((a, b) => a + b, 0) / activePings.length)}ms` : 'N/A';
 
                 cardBuffer = await generateNodeOverviewCard({
                     nodes: clusterNodesData,
@@ -121,7 +121,7 @@ export async function buildLavalinkPanel({ client, activeTab = 'overview', inclu
                 const defaultName = activeTab === 'node1' ? primaryName : activeTab === 'node2' ? node2Name : node3Name;
                 const roleText = activeTab === 'node1' ? 'Primary Master Node' : activeTab === 'node2' ? 'Main Balanced Node' : 'Standby Failover Backup';
                 const themeName = activeTab === 'node1' ? 'cyan' : activeTab === 'node2' ? 'violet' : 'amber';
-                const isConn = Boolean(targetNode && (targetNode.state === 1 || targetNode.state === 'CONNECTED' || targetNode.stats));
+                const isConn = Boolean(targetNode && targetNode.state === 1);
 
                 cardBuffer = await generateNodeDetailCard({
                     name: targetNode?.name || defaultName,
@@ -178,7 +178,7 @@ export async function buildLavalinkPanel({ client, activeTab = 'overview', inclu
         ];
 
         allNodes.forEach(({ node, defName, roleEmoji, roleText }) => {
-            const isConnected = Boolean(node && (node.state === 1 || node.state === 'CONNECTED' || (node.stats && typeof node.stats.players === 'number')));
+            const isConnected = Boolean(node && node.state === 1);
             const statusEmoji = isConnected ? Emoji.ONLINE : Emoji.OFFLINE;
 
             const players = node?.stats?.players || 0;
@@ -206,7 +206,7 @@ export async function buildLavalinkPanel({ client, activeTab = 'overview', inclu
         const roleEmoji = activeTab === 'node1' ? Emoji.PREMIUM : activeTab === 'node2' ? Emoji.STAR : Emoji.HELP_SUPPORT;
         const roleText = activeTab === 'node1' ? 'Primary Node' : activeTab === 'node2' ? 'Main Balanced Node' : 'Standby Backup Node';
 
-        const isConnected = Boolean(targetNode && (targetNode.state === 1 || targetNode.state === 'CONNECTED' || (targetNode.stats && typeof targetNode.stats.players === 'number')));
+        const isConnected = Boolean(targetNode && targetNode.state === 1);
         const statusEmoji = isConnected ? Emoji.ONLINE : Emoji.OFFLINE;
         const statusText = isConnected ? 'Online & Operational' : 'Disconnected / Standby';
         const pingMs = getNodePingMs(targetNode, client);
@@ -236,27 +236,41 @@ export async function buildLavalinkPanel({ client, activeTab = 'overview', inclu
     container.addSeparatorComponents(new SeparatorBuilder().setDivider(true));
 
     // 4. Navigation Buttons
+    const buildTabBtn = (customId, label, emojiStr, style) => {
+        const btn = new ButtonBuilder()
+            .setCustomId(customId)
+            .setLabel(label)
+            .setStyle(style);
+        const emo = safeEmoji(emojiStr);
+        if (emo) btn.setEmoji(emo);
+        return btn;
+    };
+
     const row = new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-            .setCustomId('lyricflow_node_tab_overview')
-            .setLabel('Overview')
-            .setEmoji(safeEmoji(Emoji.STATS))
-            .setStyle(activeTab === 'overview' ? ButtonStyle.Primary : ButtonStyle.Secondary),
-        new ButtonBuilder()
-            .setCustomId('lyricflow_node_tab_node1')
-            .setLabel('Node 1 (Primary)')
-            .setEmoji(safeEmoji(node1 && (node1.state === 1 || node1.state === 'CONNECTED') ? Emoji.ONLINE : Emoji.OFFLINE))
-            .setStyle(activeTab === 'node1' ? ButtonStyle.Success : ButtonStyle.Secondary),
-        new ButtonBuilder()
-            .setCustomId('lyricflow_node_tab_node2')
-            .setLabel('Node 2 (Main)')
-            .setEmoji(safeEmoji(node2 && (node2.state === 1 || node2.state === 'CONNECTED') ? Emoji.ONLINE : Emoji.OFFLINE))
-            .setStyle(activeTab === 'node2' ? ButtonStyle.Success : ButtonStyle.Secondary),
-        new ButtonBuilder()
-            .setCustomId('lyricflow_node_tab_node3')
-            .setLabel('Node 3 (Backup)')
-            .setEmoji(safeEmoji(node3 && (node3.state === 1 || node3.state === 'CONNECTED') ? Emoji.ONLINE : Emoji.OFFLINE))
-            .setStyle(activeTab === 'node3' ? ButtonStyle.Danger : ButtonStyle.Secondary),
+        buildTabBtn(
+            'lyricflow_node_tab_overview',
+            'Overview',
+            Emoji.STATS,
+            activeTab === 'overview' ? ButtonStyle.Primary : ButtonStyle.Secondary
+        ),
+        buildTabBtn(
+            'lyricflow_node_tab_node1',
+            'Node 1 (Primary)',
+            node1 && node1.state === 1 ? Emoji.ONLINE : Emoji.OFFLINE,
+            activeTab === 'node1' ? ButtonStyle.Success : ButtonStyle.Secondary
+        ),
+        buildTabBtn(
+            'lyricflow_node_tab_node2',
+            'Node 2 (Main)',
+            node2 && node2.state === 1 ? Emoji.ONLINE : Emoji.OFFLINE,
+            activeTab === 'node2' ? ButtonStyle.Success : ButtonStyle.Secondary
+        ),
+        buildTabBtn(
+            'lyricflow_node_tab_node3',
+            'Node 3 (Backup)',
+            node3 && node3.state === 1 ? Emoji.ONLINE : Emoji.OFFLINE,
+            activeTab === 'node3' ? ButtonStyle.Danger : ButtonStyle.Secondary
+        ),
     );
 
     container.addActionRowComponents(row);

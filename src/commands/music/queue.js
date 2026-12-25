@@ -20,13 +20,14 @@ export default {
 
     async execute(interaction, client) {
         const queue = client.music.getQueue(interaction.guildId);
-        if (!queue) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} Nothing is playing.`, Colors.ERROR), flags: MessageFlags.Ephemeral });
+        if (!queue) return interaction.reply({ ...v2Reply(`${Emoji.CROSS} Nothing is playing.`, Colors.ERROR), flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral });
 
+        await interaction.deferReply().catch(() => {});
         const page = interaction.options.getInteger('page') || 1;
         const panel = await buildQueuePanel(queue, page);
-        await interaction.reply(panel).catch(async () => {
-            const fallbackPanel = { components: panel.components, flags: panel.flags };
-            await interaction.reply(fallbackPanel).catch(() => {});
+        await interaction.editReply(panel).catch(async () => {
+            const fallbackPanel = await buildQueuePanel(queue, page, { includeCanvas: false });
+            await interaction.editReply(fallbackPanel).catch(() => {});
         });
     },
 
@@ -34,14 +35,11 @@ export default {
         const queue = client.music.getQueue(message.guild.id);
         if (!queue) return message.reply(v2Reply(`${Emoji.CROSS} Nothing is playing.`, Colors.ERROR)).catch(() => {});
 
-        const page = parseInt(args[0]) || 1;
+        const page = Math.max(1, parseInt(args[0], 10) || 1);
         const panel = await buildQueuePanel(queue, page);
         await message.reply(panel).catch(async () => {
-            // Fallback without file attachments if 50013 Missing Permissions (AttachFiles) occurs
-            const textPanel = { components: panel.components, flags: panel.flags };
-            await message.reply(textPanel).catch(async () => {
-                await message.channel?.send(v2Reply(`${Emoji.CROSS} Missing permissions to display queue card image. Please grant **Attach Files** and **Embed Links** permissions in this channel.`, Colors.ERROR)).catch(() => {});
-            });
+            const fallbackPanel = await buildQueuePanel(queue, page, { includeCanvas: false });
+            await message.reply(fallbackPanel).catch(() => {});
         });
     }
 };

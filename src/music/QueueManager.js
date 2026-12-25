@@ -1,5 +1,6 @@
 import { LoopMode, Defaults, Emoji, Colors } from '../utils/constants.js';
 import { v2Reply } from '../utils/v2Reply.js';
+import { parseLavalinkResult } from '../utils/formatters.js';
 import Logger from '../utils/logger.js';
 import { updateVoiceChannelStatus, updateNowPlayingPanel } from './PlayerEvents.js';
 import SpotifyResolver from './SpotifyResolver.js';
@@ -86,21 +87,31 @@ class QueueManager {
 
         /** @type {boolean} Flag indicating active background pre-queue fetching */
         this._isPrequeueingAutoplay = false;
+
+        /** @type {number} Last known playback position in ms */
+        this.lastPosition = 0;
+
+        /** @type {number|null} Optional override start position for reconnect recovery */
+        this._resumePosition = null;
     }
 
     /**
-     * Add one or more tracks to the queue
+     * Add one or more tracks to the queue (capped at Defaults.MAX_QUEUE_SIZE)
      * If an autoplay track was pre-queued and user adds new tracks, remove the autoplay track
      * @param {object|object[]} tracks - Track(s) to add
      */
     add(tracks) {
-        const toAdd = Array.isArray(tracks) ? tracks : [tracks];
+        const toAdd = (Array.isArray(tracks) ? tracks : [tracks]).filter(Boolean);
         // If an autoplay track was pre-queued waiting at the end and user is adding real tracks, remove the pre-queued autoplay track
         if (this.tracks.length === 1 && this.tracks[0]?.isAutoplay && !toAdd.some(t => t?.isAutoplay)) {
             this.tracks.shift();
             this._autoplayPrequeuedForId = null;
         }
-        this.tracks.push(...toAdd);
+        const maxQueue = Defaults.MAX_QUEUE_SIZE || 500;
+        const availableSlots = Math.max(0, maxQueue - this.tracks.length);
+        if (availableSlots > 0) {
+            this.tracks.push(...toAdd.slice(0, availableSlots));
+        }
         if (this.tracks.length > 0) {
             this._clearAutoplayPrequeueTimeout();
         }
@@ -145,6 +156,12 @@ class QueueManager {
      */
     clear() {
         this.tracks = [];
+        this._autoplayPrequeuedForId = null;
+        this._clearAutoplayPrequeueTimeout();
+        if (this.autoplay && this.loop === LoopMode.OFF && this.current) {
+            this._scheduleAutoplayPrequeue();
+        }
+        this.updateNowPlayingPanel().catch(() => {});
     }
 
     /**
@@ -191,7 +208,8 @@ class QueueManager {
                 const searchStr = this.current.query || `${this.current.info?.title || ''} ${this.current.info?.author || ''}`.trim();
                 if (searchStr) {
                     const res = await this.client.music.search(searchStr, 'auto').catch(() => null);
-                    const firstTrack = res?.data?.[0] || (Array.isArray(res?.data) ? res.data[0] : (res?.data?.tracks?.[0] || null));
+                    const parsed = parseLavalinkResult(res);
+                    const firstTrack = parsed.tracks?.[0] || null;
                     if (firstTrack) {
                         encodedTrack = firstTrack.encoded || firstTrack.track;
                         this.current.encoded = encodedTrack;
@@ -199,6 +217,7 @@ class QueueManager {
                             if (!this.current.info.identifier) this.current.info.identifier = firstTrack.info.identifier;
                             if (!this.current.info.uri) this.current.info.uri = firstTrack.info.uri;
                             if (!this.current.info.artworkUrl) this.current.info.artworkUrl = firstTrack.info.artworkUrl;
+                            if (!this.current.info.length && firstTrack.info.length) this.current.info.length = firstTrack.info.length;
                         }
                     }
                 }
@@ -208,20 +227,24 @@ class QueueManager {
                 throw new Error(`Could not resolve stream for track: ${this.current.info?.title || 'Unknown'}`);
             }
 
-            if (typeof this.player.play === 'function') {
-                await this.player.play(this.current).catch(async () => {
-                    if (this.player.shoukaku && typeof this.player.shoukaku.playTrack === 'function' && encodedTrack) {
-                        await this.player.shoukaku.playTrack({ track: { encoded: encodedTrack } });
-                    }
-                });
-            } else if (this.player.shoukaku && typeof this.player.shoukaku.playTrack === 'function' && encodedTrack) {
-                await this.player.shoukaku.playTrack({ track: { encoded: encodedTrack } });
-            } else if (typeof this.player.playTrack === 'function' && encodedTrack) {
-                await this.player.playTrack({ track: { encoded: encodedTrack } });
+            const startPosition = this._resumePosition > 0 ? this._resumePosition : 0;
+            this._resumePosition = null;
+            this.lastPosition = startPosition;
+
+            // Call Shoukaku directly first to avoid KazagumoPlayer throwing on raw Lavalink tracks
+            if (this.player?.shoukaku && typeof this.player.shoukaku.playTrack === 'function') {
+                await this.player.shoukaku.playTrack({ track: { encoded: encodedTrack }, position: startPosition });
+            } else if (typeof this.player?.playTrack === 'function') {
+                await this.player.playTrack({ track: { encoded: encodedTrack }, position: startPosition });
+            } else if (typeof this.player?.play === 'function') {
+                await this.player.play(this.current);
             }
-            
+
             this.paused = false;
             this.manuallyStopped = false;
+
+            // Restore configured volume (in case a prior skip fade-out attenuated Shoukaku's volume)
+            await this.setVolume(this.volume, false).catch(() => {});
 
             // Reset prequeue tracking for new track if different
             const currentTrackId = this.current?.info?.identifier || this.current?.info?.uri || this.current?.info?.title;
@@ -230,7 +253,7 @@ class QueueManager {
             }
 
             // Schedule smart autoplay pre-queue check (automatically add song 10s before ending)
-            this._scheduleAutoplayPrequeue();
+            this._scheduleAutoplayPrequeue(startPosition);
 
             // Pre-buffer next track for gapless smooth transitions
             this._preloadNextTrack();
@@ -278,18 +301,16 @@ class QueueManager {
             }
 
             // Queue is empty: stop player and trigger queue end cleanup
-            if (typeof this.player.stop === 'function') {
-                await safeCall(() => this.player.stop());
-            } else if (typeof this.player.stopTrack === 'function') {
-                await safeCall(() => this.player.stopTrack());
-            } else if (this.player.shoukaku && typeof this.player.shoukaku.stopTrack === 'function') {
+            if (this.player?.shoukaku && typeof this.player.shoukaku.stopTrack === 'function') {
                 await safeCall(() => this.player.shoukaku.stopTrack());
+            } else if (typeof this.player?.stopTrack === 'function') {
+                await safeCall(() => this.player.stopTrack());
+            } else if (typeof this.player?.stop === 'function') {
+                await safeCall(() => this.player.stop());
             }
             return await this._handleEmpty();
         } finally {
-            setTimeout(() => {
-                this._isSkipping = false;
-            }, 1000);
+            this._isSkipping = false;
         }
     }
 
@@ -314,9 +335,7 @@ class QueueManager {
             await this.play();
             return true;
         } finally {
-            setTimeout(() => {
-                this._isSkipping = false;
-            }, 1000);
+            this._isSkipping = false;
         }
     }
 
@@ -329,7 +348,10 @@ class QueueManager {
         if (position < 1 || position > this.tracks.length) return null;
 
         if (position > 1) {
-            this.tracks.splice(0, position - 1);
+            const skipped = this.tracks.splice(0, position - 1);
+            if (this.loop === LoopMode.QUEUE) {
+                this.tracks.push(...skipped);
+            }
         }
 
         const targetTrack = this.tracks[0];
@@ -352,17 +374,12 @@ class QueueManager {
     async pause() {
         this.paused = true;
         this._clearAutoplayPrequeueTimeout();
-        if (typeof this.player?.pause === 'function') {
-            await safeCall(() => this.player.pause(true));
-        }
-        if (typeof this.player?.setPause === 'function') {
-            await safeCall(() => this.player.setPause(true));
-        }
-        if (typeof this.player?.setPaused === 'function') {
-            await safeCall(() => this.player.setPaused(true));
-        }
         if (this.player?.shoukaku && typeof this.player.shoukaku.setPaused === 'function') {
             await safeCall(() => this.player.shoukaku.setPaused(true));
+        } else if (typeof this.player?.setPaused === 'function') {
+            await safeCall(() => this.player.setPaused(true));
+        } else if (typeof this.player?.pause === 'function') {
+            await safeCall(() => this.player.pause(true));
         }
         await this.updateNowPlayingPanel();
     }
@@ -372,19 +389,14 @@ class QueueManager {
      */
     async resume() {
         this.paused = false;
-        if (typeof this.player?.pause === 'function') {
-            await safeCall(() => this.player.pause(false));
-        }
-        if (typeof this.player?.setPause === 'function') {
-            await safeCall(() => this.player.setPause(false));
-        }
-        if (typeof this.player?.setPaused === 'function') {
-            await safeCall(() => this.player.setPaused(false));
-        }
         if (this.player?.shoukaku && typeof this.player.shoukaku.setPaused === 'function') {
             await safeCall(() => this.player.shoukaku.setPaused(false));
+        } else if (typeof this.player?.setPaused === 'function') {
+            await safeCall(() => this.player.setPaused(false));
+        } else if (typeof this.player?.pause === 'function') {
+            await safeCall(() => this.player.pause(false));
         }
-        this._scheduleAutoplayPrequeue();
+        this._scheduleAutoplayPrequeue(this.lastPosition);
         await this.updateNowPlayingPanel();
     }
 
@@ -398,15 +410,19 @@ class QueueManager {
         this._isPrequeueingAutoplay = false;
         this.tracks = [];
         this.current = null;
+        this.previous = null;
+        this.paused = false;
+        this.lastPosition = 0;
+        this._resumePosition = null;
         this.loop = LoopMode.OFF;
         this.autoplay = false;
         this.activeFilter = null;
-        if (typeof this.player.stop === 'function') {
-            await safeCall(() => this.player.stop());
-        } else if (typeof this.player.stopTrack === 'function') {
-            await safeCall(() => this.player.stopTrack());
-        } else if (this.player.shoukaku && typeof this.player.shoukaku.stopTrack === 'function') {
+        if (this.player?.shoukaku && typeof this.player.shoukaku.stopTrack === 'function') {
             await safeCall(() => this.player.shoukaku.stopTrack());
+        } else if (typeof this.player?.stopTrack === 'function') {
+            await safeCall(() => this.player.stopTrack());
+        } else if (typeof this.player?.stop === 'function') {
+            await safeCall(() => this.player.stop());
         }
     }
 
@@ -415,70 +431,46 @@ class QueueManager {
      * @param {number} position - Position in milliseconds
      */
     async seek(position) {
-        if (typeof this.player.seek === 'function') {
-            await safeCall(() => this.player.seek(position));
-        } else if (typeof this.player.seekTo === 'function') {
-            await safeCall(() => this.player.seekTo(position));
-        } else if (this.player.shoukaku && typeof this.player.shoukaku.seekTo === 'function') {
-            await safeCall(() => this.player.shoukaku.seekTo(position));
+        const clampedPos = Math.max(0, Number(position) || 0);
+        this.lastPosition = clampedPos;
+        if (this.player?.shoukaku && typeof this.player.shoukaku.seekTo === 'function') {
+            await safeCall(() => this.player.shoukaku.seekTo(clampedPos));
+        } else if (typeof this.player?.seekTo === 'function') {
+            await safeCall(() => this.player.seekTo(clampedPos));
+        } else if (typeof this.player?.seek === 'function') {
+            await safeCall(() => this.player.seek(clampedPos));
         }
-        this._scheduleAutoplayPrequeue(position);
+        this._scheduleAutoplayPrequeue(clampedPos);
     }
 
     /**
-     * Set volume
-     * @param {number} vol - Volume (0-150)
-     * @param {boolean} [updatePanel=true] - Whether to trigger UI panel update
+     * Non-destructive smooth fade-out before switching tracks (preserves this.volume)
      */
-    
-    /**
-     * Apple Music-style smooth fade-in volume transition
-     * Ramps volume smoothly from 15% to target volume over 1,200ms
-     */
-    async _applyAppleMusicFadeIn() {
-        if (!this.player) return;
-        const targetVol = this.volume || 80;
-        const startVol = Math.max(5, Math.floor(targetVol * 0.15));
-        const steps = 6;
-        const stepDelay = 200; // 6 * 200ms = 1,200ms
-        const volIncrement = (targetVol - startVol) / steps;
-
-        await this.setVolume(startVol, false);
-
-        for (let i = 1; i <= steps; i++) {
-            await new Promise((r) => setTimeout(r, stepDelay));
-            if (!this.current || this.paused) break;
-            const current = Math.min(targetVol, Math.round(startVol + (volIncrement * i)));
-            await this.setVolume(current, false);
-        }
-    }
-
-    /**
-     * Apple Music-style smooth fade-out volume transition
-     * Gently ramps volume down before switching tracks
-     */
-    async _applyAppleMusicFadeOut(durationMs = 350) {
-        if (!this.player || !this.current) return;
-        const currentVol = this.volume || 80;
-        const steps = 4;
+    async _applyAppleMusicFadeOut(durationMs = 300) {
+        const target = this.player?.shoukaku || this.player;
+        if (!target || !this.current || typeof target.setVolume !== 'function') return;
+        const currentVol = this.volume ?? 80;
+        if (currentVol <= 5) return;
+        const steps = 3;
         const stepDelay = Math.floor(durationMs / steps);
         const volDecrement = currentVol / (steps + 1);
+        const isShoukakuRaw = Boolean(this.player?.shoukaku && target === this.player.shoukaku);
 
         for (let i = 1; i <= steps; i++) {
             const nextVol = Math.max(5, Math.round(currentVol - (volDecrement * i)));
-            await this.setVolume(nextVol, false);
+            await safeCall(() => target.setVolume(isShoukakuRaw ? nextVol / 100 : nextVol));
             await new Promise((r) => setTimeout(r, stepDelay));
         }
     }
 
     async setVolume(vol, updatePanel = true) {
         this.volume = Math.max(0, Math.min(150, vol));
-        if (typeof this.player.setVolume === 'function') {
-            await safeCall(() => this.player.setVolume(this.volume));
-        } else if (typeof this.player.setGlobalVolume === 'function') {
-            await safeCall(() => this.player.setGlobalVolume(this.volume));
-        } else if (this.player.shoukaku && typeof this.player.shoukaku.setVolume === 'function') {
+        if (this.player?.shoukaku && typeof this.player.shoukaku.setVolume === 'function') {
             await safeCall(() => this.player.shoukaku.setVolume(this.volume / 100));
+        } else if (typeof this.player?.setGlobalVolume === 'function') {
+            await safeCall(() => this.player.setGlobalVolume(this.volume));
+        } else if (typeof this.player?.setVolume === 'function') {
+            await safeCall(() => this.player.setVolume(this.volume));
         }
         if (updatePanel) {
             await this.updateNowPlayingPanel();
@@ -572,13 +564,13 @@ class QueueManager {
 
             this.previous = this.current;
 
-            // Loop track: replay the same track
-            if (this.loop === LoopMode.TRACK) {
+            // Loop track: replay the same track unless it failed to load
+            if (this.loop === LoopMode.TRACK && reason !== 'loadFailed') {
                 return await this.play();
             }
 
             // Loop queue: push current to end and play next
-            if (this.loop === LoopMode.QUEUE && this.current) {
+            if (this.loop === LoopMode.QUEUE && this.current && reason !== 'loadFailed') {
                 this.tracks.push(this.current);
             }
 
@@ -593,6 +585,7 @@ class QueueManager {
             if (this.autoplay && this.previous) {
                 const autoTrack = await this._fetchAutoplayTrack();
                 if (autoTrack) {
+                    autoTrack.isAutoplay = true;
                     this.add(autoTrack);
                     return await this.play();
                 }
@@ -601,9 +594,7 @@ class QueueManager {
             // Queue is empty naturally — send Queue Ended message and clean up / stay 24/7
             await this._handleEmpty();
         } finally {
-            setTimeout(() => {
-                this._isHandlingEnd = false;
-            }, 1000);
+            this._isHandlingEnd = false;
         }
     }
 
@@ -614,45 +605,49 @@ class QueueManager {
         if (this._isHandlingEmpty || this._isDestroyed) return;
         this._isHandlingEmpty = true;
 
-        await this.deleteNowPlayingMessage();
-
-        if (this.manuallyStopped) {
-            this.manuallyStopped = false;
-            await this.client.music.destroyPlayer(this.guildId);
-            return;
-        }
-
         try {
-            if (this.textChannelId) {
-                const channel = this.client.channels.cache.get(this.textChannelId)
-                    || await this.client.channels.fetch(this.textChannelId).catch(() => null);
+            await this.deleteNowPlayingMessage();
 
-                if (channel) {
-                    const statusText = this.twentyFourSeven
-                        ? `${Emoji.STOPPED || Emoji.STOP} **Queue Ended**\n` +
-                          `Queue or track has ended. Staying connected in voice channel (**24/7 Mode Active**).\n` +
-                          `-# Use \`-play <song>\` or \`/play\` to start playing music again!`
-                        : `${Emoji.STOPPED || Emoji.STOP} **Queue Ended**\n` +
-                          `Queue or track has ended. Bot is leaving the voice channel!\n` +
-                          `-# Use \`-play <song>\` or \`/play\` to play a song, or \`-24/7\` to make it 24/7 in VC.`;
-
-                    const leaveMsg = v2Reply(statusText, Colors.PRIMARY);
-                    await channel.send(leaveMsg).catch(() => {});
-                }
+            if (this.manuallyStopped) {
+                this.manuallyStopped = false;
+                await this.client.music.destroyPlayer(this.guildId);
+                return;
             }
-        } catch (err) {
-            Logger.error(`Failed to send queue end message in guild ${this.guildId}`, err);
-        }
 
-        if (this.twentyFourSeven) {
-            Logger.music(`Queue empty in guild ${this.guildId}, staying connected (24/7 mode)`);
-            await updateVoiceChannelStatus(this.client, this.voiceChannelId, `${Emoji.STOPPED || Emoji.STOP} Use -play to listen again`);
-            return;
-        }
+            try {
+                if (this.textChannelId) {
+                    const channel = this.client.channels.cache.get(this.textChannelId)
+                        || await this.client.channels.fetch(this.textChannelId).catch(() => null);
 
-        Logger.music(`Queue/Track ended in guild ${this.guildId}, leaving voice channel immediately`);
-        await updateVoiceChannelStatus(this.client, this.voiceChannelId, '');
-        await this.client.music.destroyPlayer(this.guildId);
+                    if (channel) {
+                        const statusText = this.twentyFourSeven
+                            ? `${Emoji.STOPPED || Emoji.STOP} **Queue Ended**\n` +
+                              `Queue or track has ended. Staying connected in voice channel (**24/7 Mode Active**).\n` +
+                              `-# Use \`-play <song>\` or \`/play\` to start playing music again!`
+                            : `${Emoji.STOPPED || Emoji.STOP} **Queue Ended**\n` +
+                              `Queue or track has ended. Bot is leaving the voice channel!\n` +
+                              `-# Use \`-play <song>\` or \`/play\` to play a song, or \`-24/7\` to make it 24/7 in VC.`;
+
+                        const leaveMsg = v2Reply(statusText, Colors.PRIMARY);
+                        await channel.send(leaveMsg).catch(() => {});
+                    }
+                }
+            } catch (err) {
+                Logger.error(`Failed to send queue end message in guild ${this.guildId}`, err);
+            }
+
+            if (this.twentyFourSeven) {
+                Logger.music(`Queue empty in guild ${this.guildId}, staying connected (24/7 mode)`);
+                await updateVoiceChannelStatus(this.client, this.voiceChannelId, `${Emoji.STOPPED || Emoji.STOP} Use -play to listen again`);
+                return;
+            }
+
+            Logger.music(`Queue/Track ended in guild ${this.guildId}, leaving voice channel immediately`);
+            await updateVoiceChannelStatus(this.client, this.voiceChannelId, '');
+            await this.client.music.destroyPlayer(this.guildId);
+        } finally {
+            this._isHandlingEmpty = false;
+        }
     }
 
     /**
@@ -725,6 +720,7 @@ class QueueManager {
      * @param {number} position - Current playback position in ms
      */
     onPositionUpdate(position) {
+        this.lastPosition = Number.isFinite(position) ? position : 0;
         if (!this.autoplay || this.loop !== LoopMode.OFF || !this.current || this.paused) return;
         if (this.tracks.length > 0) return;
 
@@ -734,7 +730,7 @@ class QueueManager {
         const trackId = this.current.info?.identifier || this.current.info?.uri || this.current.info?.title;
         if (this._autoplayPrequeuedForId === trackId) return;
 
-        const remaining = duration - position;
+        const remaining = duration - this.lastPosition;
         if (remaining <= 10500 && remaining > 0) {
             this._triggerAutoplayPrequeue();
         }
@@ -900,9 +896,15 @@ class QueueManager {
 
             Logger.music(`[Smart Autoplay] Guild: ${this.guildId} | Seed: "${primaryCoreName}" by "${cleanPrimaryAuthor}" | Streak: ${artistStreak} | Genre/Lang: "${languageSignature}"`);
 
+            // Cap autoplayPlayedSet to prevent unbounded growth in long 24/7 sessions
+            if (this.autoplayPlayedSet.size > 500) {
+                this.autoplayPlayedSet.clear();
+            }
+
             // 4. Candidate Resolution via Multi-Source Discovery
             const candidatesMap = new Map();
-            const node = this.player?.node || (this.client?.music?.getNodes()?.[0]);
+            const rawNode = this.player?.shoukaku?.node || this.player?.node;
+            const node = (rawNode?.state === 1 ? rawNode : null) || (this.client?.music?.getNodes?.()?.[0]);
 
             const addCandidateTracks = (tracks) => {
                 if (!Array.isArray(tracks)) return;
@@ -1120,7 +1122,7 @@ class QueueManager {
 
             if (selected) {
                 selected.isAutoplay = true;
-                selected.requester = { id: this.client.user.id, tag: `LyricFlow Autoplay ${Emoji.SPARKLE || '✨'}`, username: 'LyricFlow Autoplay' };
+                selected.requester = { id: this.client?.user?.id || '0', tag: `LyricFlow Autoplay ${Emoji.SPARKLE || '✨'}`, username: 'LyricFlow Autoplay' };
 
                 const titleKey = selected.info.title.toLowerCase().trim();
                 const selCoreName = this._extractCoreSongName(selected.info.title, selected.info.author);
@@ -1152,26 +1154,30 @@ class QueueManager {
 
         let clean = title.toLowerCase();
 
-        // Remove author name if present in title
+        // Remove author name if present in title using safe word boundaries
         if (author) {
             const cleanAuthor = author.toLowerCase().replace(/ - topic| official| channel/gi, '').trim();
-            if (cleanAuthor) {
-                clean = clean.replaceAll(cleanAuthor, '');
+            if (cleanAuthor && cleanAuthor.length >= 2) {
+                const escapedAuthor = cleanAuthor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                clean = clean.replace(new RegExp(`\\b${escapedAuthor}\\b`, 'gi'), ' ');
             }
         }
 
         // Remove parenthetical clutter: (Official Video), [Official Audio], (Lyric Video), etc.
         clean = clean.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ');
 
-        // Remove common YouTube metadata noise keywords
-        clean = clean.replace(/official video|music video|official audio|visualizer|official visual|full video|lyric video|lyrics|audio|video|hd|4k|remix|prod\.? by|by/gi, ' ');
+        // Remove common YouTube metadata noise keywords with word boundaries
+        clean = clean.replace(/\b(?:official video|music video|official audio|visualizer|official visual|full video|lyric video|lyrics|audio|video|hd|4k|remix|prod\.?\s+by)\b/gi, ' ');
 
-        // Take the first segment before '|', '-', ':', 'ft.', 'feat.'
-        const parts = clean.split(/\||-|:|\bft\b|\bfeat\b/i);
-        let core = (parts[0] || clean).trim();
+        // Split on separators ('|', ' - ', ':', ft/feat) and take first non-empty segment
+        const parts = clean
+            .split(/\s*\|\s*|\s+-\s+|\s*:\s*|\bft\.?\b|\bfeat\.?\b/i)
+            .map(p => p.trim())
+            .filter(Boolean);
+        let core = parts[0] || clean.trim();
 
-        // Clean extra symbols and whitespace
-        core = core.replace(/[^\w\s]/gi, '').replace(/\s+/g, ' ').trim();
+        // Preserve Unicode letters, combining marks (matras/diacritics), & numbers while removing punctuation
+        core = core.replace(/[^\p{L}\p{M}\p{N}\s]/gu, '').replace(/\s+/g, ' ').trim();
 
         return core;
     }
@@ -1245,20 +1251,23 @@ class QueueManager {
      * Preload/prepare upcoming tracks in queue for gapless playback transition
      */
     async _preloadNextTrack() {
-        if (this.tracks.length === 0) return;
+        if (this._isDestroyed || this.tracks.length === 0) return;
 
         const toPreload = this.tracks.slice(0, 3).filter(t => t && !t.encoded);
         for (const track of toPreload) {
+            if (this._isDestroyed) return;
             try {
                 const searchStr = track.query || `${track.info?.title || ''} ${track.info?.author || ''}`.trim();
                 if (searchStr) {
                     const res = await this.client.music.search(searchStr, 'ytsearch').catch(() => null);
-                    const firstTrack = res?.data?.[0] || (Array.isArray(res?.data) ? res.data[0] : (res?.data?.tracks?.[0] || null));
+                    const firstTrack = parseLavalinkResult(res).tracks?.[0] || null;
                     if (firstTrack?.encoded) {
                         track.encoded = firstTrack.encoded;
                         if (firstTrack.info) {
                             if (!track.info.identifier) track.info.identifier = firstTrack.info.identifier;
                             if (!track.info.uri) track.info.uri = firstTrack.info.uri;
+                            if (!track.info.length && firstTrack.info.length) track.info.length = firstTrack.info.length;
+                            if (!track.info.artworkUrl && firstTrack.info.artworkUrl) track.info.artworkUrl = firstTrack.info.artworkUrl;
                         }
                     }
                 }
@@ -1275,10 +1284,13 @@ class QueueManager {
         this._isDestroyed = true;
         this._clearAutoplayPrequeueTimeout();
         this._clearIdleTimeout();
-        this.deleteNowPlayingMessage();
+        this.deleteNowPlayingMessage().catch(() => {});
         this.tracks = [];
         this.current = null;
         this.previous = null;
+        this.sessionHistory = [];
+        this.lastPosition = 0;
+        this._resumePosition = null;
         this._autoplayPrequeuedForId = null;
         this._isPrequeueingAutoplay = false;
         if (this.autoplayPlayedSet) {

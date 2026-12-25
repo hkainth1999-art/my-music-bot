@@ -80,27 +80,56 @@ async function changeSetting(message, client, setting, value) {
 
     try {
         switch (setting) {
-            case 'prefix':
+            case 'prefix': {
                 if (value.length > 5) return replyFn(`${Emoji.CROSS} Prefix must be 5 characters or less.`, Colors.ERROR);
-                client.guildSettings.set(guildId, 'prefix', value);
+                if (value.includes('`') || value.startsWith('/') || /<[@#]/.test(value) || /@(?:everyone|here)/i.test(value)) {
+                    return replyFn(`${Emoji.CROSS} Prefix cannot start with \`/\` or contain backticks or mentions.`, Colors.ERROR);
+                }
+                const saved = await client.guildSettings.set(guildId, 'prefix', value);
+                if (!saved) return replyFn(`${Emoji.CROSS} Failed to save prefix.`, Colors.ERROR);
                 return replyFn(`${Emoji.CHECK} Prefix set to \`${value}\`.`, Colors.SUCCESS);
+            }
 
             case 'default_volume': {
-                const vol = parseInt(value);
-                if (isNaN(vol) || vol < 0 || vol > 150) return replyFn(`${Emoji.CROSS} Volume must be 0-150.`, Colors.ERROR);
-                client.guildSettings.set(guildId, 'default_volume', vol);
+                if (!/^\d+$/.test(value)) return replyFn(`${Emoji.CROSS} Volume must be a whole number (0-150).`, Colors.ERROR);
+                const vol = parseInt(value, 10);
+                if (vol < 0 || vol > 150) return replyFn(`${Emoji.CROSS} Volume must be 0-150.`, Colors.ERROR);
+                const saved = await client.guildSettings.set(guildId, 'default_volume', vol);
+                if (!saved) return replyFn(`${Emoji.CROSS} Failed to save default volume.`, Colors.ERROR);
                 return replyFn(`${Emoji.CHECK} Default volume set to **${vol}%**.`, Colors.SUCCESS);
             }
 
             case 'idle_timeout': {
-                const timeout = parseInt(value) * 1000;
-                if (isNaN(timeout) || timeout < 10000) return replyFn(`${Emoji.CROSS} Timeout must be at least 10 seconds.`, Colors.ERROR);
-                client.guildSettings.set(guildId, 'idle_timeout', timeout);
-                return replyFn(`${Emoji.CHECK} Idle timeout set to **${timeout / 1000}** seconds.`, Colors.SUCCESS);
+                if (!/^\d+$/.test(value)) return replyFn(`${Emoji.CROSS} Timeout must be a whole number in seconds (10-86400).`, Colors.ERROR);
+                const seconds = parseInt(value, 10);
+                if (seconds < 10 || seconds > 86400) return replyFn(`${Emoji.CROSS} Timeout must be between 10 and 86400 seconds.`, Colors.ERROR);
+                const timeout = seconds * 1000;
+                const saved = await client.guildSettings.set(guildId, 'idle_timeout', timeout);
+                if (!saved) return replyFn(`${Emoji.CROSS} Failed to save idle timeout.`, Colors.ERROR);
+                return replyFn(`${Emoji.CHECK} Idle timeout set to **${seconds}** seconds.`, Colors.SUCCESS);
+            }
+
+            case 'twenty_four_seven':
+            case 'autoplay':
+            case 'mention_notifications': {
+                const normalized = value.toLowerCase();
+                let boolVal;
+                if (['on', 'true', '1'].includes(normalized)) boolVal = true;
+                else if (['off', 'false', '0'].includes(normalized)) boolVal = false;
+                else return replyFn(`${Emoji.CROSS} Value must be \`on\`/\`off\`, \`true\`/\`false\`, or \`1\`/\`0\`.`, Colors.ERROR);
+
+                const saved = await client.guildSettings.set(guildId, setting, boolVal);
+                if (!saved) return replyFn(`${Emoji.CROSS} Failed to save setting \`${setting}\`.`, Colors.ERROR);
+                const labelMap = {
+                    twenty_four_seven: '24/7 Mode',
+                    autoplay: 'Autoplay',
+                    mention_notifications: 'Mention Notifications'
+                };
+                return replyFn(`${Emoji.CHECK} **${labelMap[setting]}** turned **${boolVal ? 'ON' : 'OFF'}**.`, Colors.SUCCESS);
             }
 
             default:
-                return replyFn(`${Emoji.CROSS} Unknown setting: \`${setting}\`. Available: prefix, default_volume, idle_timeout`, Colors.ERROR);
+                return replyFn(`${Emoji.CROSS} Unknown setting: \`${setting}\`. Available: prefix, default_volume, idle_timeout, twenty_four_seven, autoplay, mention_notifications`, Colors.ERROR);
         }
     } catch (err) {
         return replyFn(`${Emoji.CROSS} Failed to update setting.`, Colors.ERROR);

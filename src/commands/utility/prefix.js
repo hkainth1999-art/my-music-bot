@@ -46,8 +46,15 @@ export default {
             return message.reply(v2Reply(`${Emoji.CROSS} Prefix must be **5 characters or less**.`, Colors.ERROR));
         }
 
+        if (newPrefix.includes('`') || newPrefix.startsWith('/') || /<[@#]/.test(newPrefix) || /@(?:everyone|here)/i.test(newPrefix)) {
+            return message.reply(v2Reply(`${Emoji.CROSS} Prefix cannot start with \`/\` or contain backticks or mentions.`, Colors.ERROR));
+        }
+
         try {
-            client.guildSettings.set(guild.id, 'prefix', newPrefix);
+            const saved = await client.guildSettings.set(guild.id, 'prefix', newPrefix);
+            if (!saved) {
+                return message.reply(v2Reply(`${Emoji.CROSS} Failed to save the new prefix. Please try again.`, Colors.ERROR));
+            }
             return message.reply(v2Reply(
                 `${Emoji.CHECK} Server prefix updated to \`${newPrefix}\`!\n` +
                 `-# Example: \`${newPrefix}help\` or \`${newPrefix}play <song>\``,

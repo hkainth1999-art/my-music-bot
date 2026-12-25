@@ -41,6 +41,10 @@ export async function loadCommands(client) {
         try {
             const commandModule = await import(pathToFileURL(filePath).href);
             const command = commandModule.default;
+            if (!command) {
+                Logger.warn(`Command file ${filePath} has no default export, skipping.`);
+                continue;
+            }
 
             // Prefix-only commands (no SlashCommandBuilder data)
             if (command.prefixOnly || !command.data) {
@@ -49,18 +53,29 @@ export async function loadCommands(client) {
                     Logger.warn(`Prefix-only command ${filePath} has no name or aliases, skipping.`);
                     continue;
                 }
+                if (client.commands.has(cmdName)) {
+                    Logger.warn(`Duplicate command name "${cmdName}" in ${filePath}, skipping.`);
+                    continue;
+                }
                 client.commands.set(cmdName, command);
                 if (command.aliases && Array.isArray(command.aliases)) {
                     for (const alias of command.aliases) {
-                        client.aliases.set(alias, cmdName);
+                        if (!client.aliases.has(alias)) {
+                            client.aliases.set(alias, cmdName);
+                        }
                     }
                 }
                 loaded++;
                 continue;
             }
 
-            if (!command?.data?.name) {
-                Logger.warn(`Command file ${filePath} is missing data.name, skipping.`);
+            if (!command?.data?.name || typeof command.data.toJSON !== 'function') {
+                Logger.warn(`Command file ${filePath} is missing valid SlashCommandBuilder data, skipping.`);
+                continue;
+            }
+
+            if (client.commands.has(command.data.name)) {
+                Logger.warn(`Duplicate slash command "${command.data.name}" in ${filePath}, skipping.`);
                 continue;
             }
 
@@ -70,7 +85,9 @@ export async function loadCommands(client) {
             // Register aliases for prefix commands
             if (command.aliases && Array.isArray(command.aliases)) {
                 for (const alias of command.aliases) {
-                    client.aliases.set(alias, command.data.name);
+                    if (!client.aliases.has(alias)) {
+                        client.aliases.set(alias, command.data.name);
+                    }
                 }
             }
 
@@ -84,8 +101,12 @@ export async function loadCommands(client) {
 
     Logger.success(`Loaded ${loaded} command(s)`);
 
-    // Register slash commands with Discord
-    await registerSlashCommands(slashCommands);
+    // Register slash commands with Discord (skip if empty to avoid wiping existing commands)
+    if (slashCommands.length > 0 && process.env.DISCORD_TOKEN && process.env.CLIENT_ID) {
+        await registerSlashCommands(slashCommands);
+    } else {
+        Logger.warn('Skipped slash command registration (empty command list or missing credentials).');
+    }
 }
 
 /**

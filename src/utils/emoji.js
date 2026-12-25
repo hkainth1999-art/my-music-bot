@@ -32,16 +32,17 @@ export function e(category, name, fallback = '') {
  * @returns {object|string|undefined}
  */
 export function safeEmoji(emojiStr, fallback = undefined) {
-    if (!emojiStr) return fallback;
-    const parsed = parseEmoji(emojiStr);
-    if (!parsed || !parsed.name) return fallback;
+    const parsedFallback = fallback ? safeEmoji(fallback, undefined) : undefined;
+    if (!emojiStr || typeof emojiStr !== 'string') return parsedFallback;
+    const parsed = parseEmoji(emojiStr.trim());
+    if (!parsed || !parsed.name) return parsedFallback;
     if (parsed.id) {
+        if (!/^\d{17,20}$/.test(parsed.id)) return parsedFallback;
         return { name: parsed.name, id: parsed.id, animated: Boolean(parsed.animated) };
     }
-    if (parsed.name) {
-        return parsed.name;
-    }
-    return fallback;
+    // Reject plain ASCII strings that are not real Unicode emojis (e.g. "abc")
+    if (/^[\x20-\x7E]+$/.test(parsed.name)) return parsedFallback;
+    return { name: parsed.name };
 }
 
 /**
@@ -141,6 +142,7 @@ export const Emoji = {
     HEART: e('branding', 'heart', '<a:Heart_WB:1515295717957046313>'),
     STAR: e('branding', 'star', '<:Star:1531667941937119332>'),
     STATS: e('status', 'stats', '<a:stats:1516683273173209159>'),
+    HISTORY: e('custom', 'history', '🕒'),
     CLOCK: e('filters', 'rotation', '<a:clock_rotate:1531638551089774592>'),
     USER: '<:members:1516683359802097756>',
     DJ: e('help', 'support', '🎧'),

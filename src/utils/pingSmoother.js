@@ -15,8 +15,8 @@ export class PingSmoother {
      * @param {number} [options.alpha=0.35] Exponential smoothing factor (0 < alpha <= 1)
      */
     constructor(options = {}) {
-        this.maxSamples = options.maxSamples || 10;
-        this.alpha = options.alpha || 0.35;
+        this.maxSamples = options.maxSamples ?? 10;
+        this.alpha = options.alpha ?? 0.35;
         this.samples = [];
         this.smoothedValue = null;
     }
@@ -32,20 +32,23 @@ export class PingSmoother {
             return this.smoothedValue !== null ? Math.round(this.smoothedValue) : null;
         }
 
-        // Add sample to sliding buffer
-        this.samples.push(rawPing);
+        // Compute average BEFORE pushing so spikes don't pollute future averages
+        const prevAvg = this.samples.length > 0
+            ? this.samples.reduce((a, b) => a + b, 0) / this.samples.length
+            : rawPing;
+
+        const isOutlier = this.samples.length > 3 && rawPing > prevAvg * 4;
+        const effectivePing = isOutlier ? prevAvg : rawPing;
+
+        this.samples.push(effectivePing);
         if (this.samples.length > this.maxSamples) {
             this.samples.shift();
         }
 
         // Compute or update Exponential Moving Average
         if (this.smoothedValue === null) {
-            this.smoothedValue = rawPing;
+            this.smoothedValue = effectivePing;
         } else {
-            // Outlier check: ignore spikes > 4x average unless buffer is tiny
-            const avg = this.samples.reduce((a, b) => a + b, 0) / this.samples.length;
-            const effectivePing = (rawPing > avg * 4 && this.samples.length > 3) ? avg : rawPing;
-
             this.smoothedValue = (this.alpha * effectivePing) + ((1 - this.alpha) * this.smoothedValue);
         }
 
