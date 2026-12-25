@@ -1,0 +1,19 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Dependencies & bundled tools
+node_modules/
+mingit/
+
+# Runtime data, logs & archives
+data/*.db
+data/*.sqlite
+data/*.sqlite3
+logs/*.log
+*.zip
+
+# OS & editor files
+.DS_Store
+Thumbs.db
